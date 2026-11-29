@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  cellNumber,
+  mergedTriangles,
+  midiToHz,
+  pitchAt,
+  pitchClass,
+  rayCell,
+  rayPitch,
+  START_D,
+  triangleAt,
+  trianglePitch,
+  TRI_U,
+  TAU,
+} from "./theory.ts";
+
+describe("star construction", () => {
+  it("numbers ring m with 12m distinct cells", () => {
+    for (let m = 1; m <= 12; m++) {
+      const ids = new Set<number>();
+      for (let i = 0; i < 12 * m; i++) ids.add(cellNumber(m, i));
+      assert.equal(ids.size, 12 * m);
+    }
+  });
+
+  it("places D on cell 1 when the start note is D", () => {
+    assert.equal(pitchClass(1, START_D), 2);
+  });
+
+  it("walks the fifths ray by a perfect fifth each ring", () => {
+    for (let m = 1; m < 20; m++) {
+      const a = rayPitch(7, m, 0);
+      const b = rayPitch(7, m + 1, 0);
+      assert.equal((b - a + 12) % 12, 7);
+    }
+  });
+
+  it("mirrors fifths at ring k onto fourths at ring 12-k", () => {
+    for (let k = 1; k < 12; k++) {
+      assert.equal(pitchClass(rayCell(7, k), 0), pitchClass(rayCell(5, 12 - k), 0));
+    }
+  });
+});
+
+describe("torus pitch", () => {
+  it("starts the major circle on D", () => {
+    const p = pitchAt(0.01, 0.01);
+    assert.equal(p.pc, START_D);
+    assert.equal(p.fifth, 0);
+  });
+
+  it("steps a fifth when the probe crosses one twelfth of the ring", () => {
+    const a = pitchAt(0.01, 1);
+    const b = pitchAt((Math.PI * 2) / 12 + 0.01, 1);
+    assert.equal((b.pc - a.pc + 12) % 12, 7);
+  });
+
+  it("tunes midi 69 to 440 Hz", () => {
+    assert.ok(Math.abs(midiToHz(69) - 440) < 1e-9);
+  });
+});
+
+describe("triangle merge", () => {
+  it("finds the triangle under a point", () => {
+    const du = TAU / TRI_U;
+    const dv = TAU / 6;
+    assert.deepEqual(triangleAt(du / 3, dv / 3), { iu: 0, iv: 0, flip: 0 });
+    assert.deepEqual(triangleAt((du * 2) / 3, (dv * 2) / 3), { iu: 0, iv: 0, flip: 1 });
+  });
+
+  it("sounds one triangle by default", () => {
+    const tri = { iu: 2, iv: 1, flip: 0 as const };
+    assert.equal(mergedTriangles(tri, 1).length, 1);
+    assert.equal(mergedTriangles(tri, 1)[0]?.iu, 2);
+  });
+
+  it("merges a minor third across the shared edge", () => {
+    const tri = { iu: 0, iv: 0, flip: 0 as const };
+    const notes = mergedTriangles(tri, 2).map((t) => trianglePitch(t).pc);
+    assert.equal(notes.length, 2);
+    assert.equal((notes[1]! - notes[0]! + 12) % 12, 3);
+  });
+
+  it("merges three connected triangles into a minor triad", () => {
+    for (const flip of [0, 1] as const) {
+      const notes = mergedTriangles({ iu: 4, iv: 2, flip }, 3).map((t) => trianglePitch(t).pc);
+      const root = Math.min(...notes.map((pc) => pc));
+      const rel = [...new Set(notes.map((pc) => (pc - (START_D + 7 * 4) + 120) % 12))].sort(
+        (a, b) => a - b,
+      );
+      assert.deepEqual(rel, [0, 3, 7]);
+      assert.ok(root >= 0);
+    }
+  });
+});
