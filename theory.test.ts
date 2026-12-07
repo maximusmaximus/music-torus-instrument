@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   cellNumber,
+  hexAt,
+  hexPitch,
+  mergedHexes,
   mergedTriangles,
+  midiLabel,
   midiToHz,
   pitchAt,
   pitchClass,
@@ -10,6 +14,7 @@ import {
   rayPitch,
   START_D,
   triangleAt,
+  triangleCount,
   trianglePitch,
   TRI_U,
   TAU,
@@ -92,5 +97,24 @@ describe("triangle merge", () => {
       assert.deepEqual(rel, [0, 3, 7]);
       assert.ok(root >= 0);
     }
+  });
+
+  it("adds triangles when the density slider moves up", () => {
+    assert.equal(triangleCount(4), 96);
+    assert.equal(triangleCount(8), 384);
+    assert.ok(triangleCount(18) > triangleCount(8));
+  });
+});
+
+describe("hex notes", () => {
+  it("names the hex under a point and the next fifth", () => {
+    const hex = hexAt(0.01, 0.01);
+    assert.equal(hex.iu, 0);
+    assert.equal(hexPitch(hex).pc, START_D);
+    const two = mergedHexes(0.01, 0.01, 2).map((h) => hexPitch(h).pc);
+    assert.equal((two[1]! - two[0]! + 12) % 12, 7);
+    const three = mergedHexes(0.2, 0.2, 3);
+    assert.equal(three.length, 3);
+    assert.equal(midiLabel(hexPitch(hex).midi).startsWith("D"), true);
   });
 });

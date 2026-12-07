@@ -60,6 +60,24 @@ export function clampMerge(n: number): MergeCount {
   return 1;
 }
 
+export type TriGrid = { u: number; v: number };
+
+/** Slider detail 4–18. Major steps stay about three times the tube so the shares stay near equilateral. */
+export function clampDetail(n: number): number {
+  if (!Number.isFinite(n)) return 8;
+  return Math.min(18, Math.max(4, Math.round(n)));
+}
+
+export function gridFromDetail(detail: number): TriGrid {
+  const v = clampDetail(detail);
+  return { u: v * 3, v };
+}
+
+export function triangleCount(detail: number): number {
+  const grid = gridFromDetail(detail);
+  return grid.u * grid.v * 2;
+}
+
 export function triKey(tri: TriId): string {
   return `${tri.iu}.${tri.iv}.${tri.flip}`;
 }
@@ -69,20 +87,20 @@ function wrapInt(n: number, m: number): number {
 }
 
 /** Which triangle contains the surface point. The diagonal splits each cell. */
-export function triangleAt(u: number, v: number): TriId {
+export function triangleAt(u: number, v: number, grid: TriGrid = { u: TRI_U, v: TRI_V }): TriId {
   const uu = ((u % TAU) + TAU) % TAU;
   const vv = ((v % TAU) + TAU) % TAU;
-  const fu = (uu / TAU) * TRI_U;
-  const fv = (vv / TAU) * TRI_V;
+  const fu = (uu / TAU) * grid.u;
+  const fv = (vv / TAU) * grid.v;
   let iu = Math.floor(fu);
   let iv = Math.floor(fv);
   let lu = fu - iu;
   let lv = fv - iv;
-  if (iu >= TRI_U) {
+  if (iu >= grid.u) {
     iu = 0;
     lu = 0;
   }
-  if (iv >= TRI_V) {
+  if (iv >= grid.v) {
     iv = 0;
     lv = 0;
   }
@@ -90,9 +108,12 @@ export function triangleAt(u: number, v: number): TriId {
   return { iu, iv, flip };
 }
 
-export function triangleCorners(tri: TriId): Array<[number, number]> {
-  const du = TAU / TRI_U;
-  const dv = TAU / TRI_V;
+export function triangleCorners(
+  tri: TriId,
+  grid: TriGrid = { u: TRI_U, v: TRI_V },
+): Array<[number, number]> {
+  const du = TAU / grid.u;
+  const dv = TAU / grid.v;
   const u0 = tri.iu * du;
   const v0 = tri.iv * dv;
   if (tri.flip === 0) {
@@ -114,41 +135,49 @@ export function triangleCorners(tri: TriId): Array<[number, number]> {
  * minor third apart. The next cell along the ring is a fifth above the root,
  * so three connected triangles voice a minor triad.
  */
-export function trianglePitch(tri: TriId): { pc: number; midi: number } {
-  const root = (START_D + 7 * tri.iu) % 12;
+export function trianglePitch(tri: TriId, grid: TriGrid = { u: TRI_U, v: TRI_V }): { pc: number; midi: number } {
+  const col = Math.floor((tri.iu * 12) / grid.u) % 12;
+  const root = (START_D + 7 * col) % 12;
   const pc = (root + (tri.flip === 1 ? 3 : 0)) % 12;
   const octave = 3 + (tri.iv % 3);
   return { pc, midi: octave * 12 + pc };
 }
 
 /** The three triangles that share an edge with this one. */
-export function connectedTriangles(tri: TriId): TriId[] {
+export function connectedTriangles(tri: TriId, grid: TriGrid = { u: TRI_U, v: TRI_V }): TriId[] {
   const { iu, iv, flip } = tri;
   if (flip === 0) {
     return [
       { iu, iv, flip: 1 },
-      { iu, iv: wrapInt(iv - 1, TRI_V), flip: 1 },
-      { iu: wrapInt(iu - 1, TRI_U), iv, flip: 1 },
+      { iu, iv: wrapInt(iv - 1, grid.v), flip: 1 },
+      { iu: wrapInt(iu - 1, grid.u), iv, flip: 1 },
     ];
   }
   return [
     { iu, iv, flip: 0 },
-    { iu: wrapInt(iu + 1, TRI_U), iv, flip: 0 },
-    { iu, iv: wrapInt(iv + 1, TRI_V), flip: 0 },
+    { iu: wrapInt(iu + 1, grid.u), iv, flip: 0 },
+    { iu, iv: wrapInt(iv + 1, grid.v), flip: 0 },
   ];
 }
 
 /**
  * Notes that sound when an object touches `tri`.
  * 1 = that triangle only. 2 = it plus the triangle across the diagonal.
- * 3 = those two plus the fifth, still one note each.
+ * 3 = those two plus the next fifth column, still one note each.
  */
-export function mergedTriangles(tri: TriId, count: MergeCount): TriId[] {
+export function mergedTriangles(
+  tri: TriId,
+  count: MergeCount,
+  grid: TriGrid = { u: TRI_U, v: TRI_V },
+): TriId[] {
   const out: TriId[] = [tri];
   if (count === 1) return out;
   out.push({ iu: tri.iu, iv: tri.iv, flip: tri.flip === 0 ? 1 : 0 });
   if (count === 2) return out;
-  out.push({ iu: wrapInt(tri.iu + 1, TRI_U), iv: tri.iv, flip: 0 });
+  const col = Math.floor((tri.iu * 12) / grid.u) % 12;
+  const nextCol = (col + 1) % 12;
+  const nextIu = Math.min(grid.u - 1, Math.floor((nextCol * grid.u) / 12));
+  out.push({ iu: nextIu, iv: tri.iv, flip: 0 });
   return out;
 }
 
@@ -156,10 +185,11 @@ export function mergedNotes(
   u: number,
   v: number,
   count: MergeCount,
+  grid: TriGrid = { u: TRI_U, v: TRI_V },
 ): { tri: TriId; tris: TriId[]; midis: number[]; pcs: number[] } {
-  const tri = triangleAt(u, v);
-  const tris = mergedTriangles(tri, count);
-  const pitches = tris.map(trianglePitch);
+  const tri = triangleAt(u, v, grid);
+  const tris = mergedTriangles(tri, count, grid);
+  const pitches = tris.map((item) => trianglePitch(item, grid));
   return {
     tri,
     tris,
@@ -168,10 +198,10 @@ export function mergedNotes(
   };
 }
 
-export function allTriangles(): TriId[] {
+export function allTriangles(grid: TriGrid = { u: TRI_U, v: TRI_V }): TriId[] {
   const out: TriId[] = [];
-  for (let iv = 0; iv < TRI_V; iv++) {
-    for (let iu = 0; iu < TRI_U; iu++) {
+  for (let iv = 0; iv < grid.v; iv++) {
+    for (let iu = 0; iu < grid.u; iu++) {
       out.push({ iu, iv, flip: 0 }, { iu, iv, flip: 1 });
     }
   }
@@ -199,4 +229,45 @@ export function midiToHz(midi: number): number {
 
 export function noteName(pc: number): string {
   return NOTE_NAMES[((pc % 12) + 12) % 12] ?? "C";
+}
+
+/** Hexagonal note cells: 12 fifths around the ring, 6 bands around the tube. */
+export const HEX_U = 12;
+export const HEX_V = 6;
+
+export type HexId = { iu: number; iv: number };
+
+export function hexAt(u: number, v: number): HexId {
+  const uu = ((u % TAU) + TAU) % TAU;
+  const vv = ((v % TAU) + TAU) % TAU;
+  return {
+    iu: Math.floor((uu / TAU) * HEX_U) % HEX_U,
+    iv: Math.floor((vv / TAU) * HEX_V) % HEX_V,
+  };
+}
+
+/** One note per hex. Columns step by fifths from D. Bands step the octave. */
+export function hexPitch(hex: HexId): { pc: number; midi: number } {
+  const pc = (START_D + 7 * hex.iu) % 12;
+  const octave = 3 + (hex.iv % 3);
+  return { pc, midi: octave * 12 + pc };
+}
+
+/**
+ * 1 = the hex under the shape. 2 = that hex plus the next fifth.
+ * 3 = the fourth, the note, and the fifth — three edge-connected hexes.
+ */
+export function mergedHexes(u: number, v: number, count: MergeCount): HexId[] {
+  const hex = hexAt(u, v);
+  if (count === 1) return [hex];
+  const next = { iu: (hex.iu + 1) % HEX_U, iv: hex.iv };
+  if (count === 2) return [hex, next];
+  const prev = { iu: (hex.iu + HEX_U - 1) % HEX_U, iv: hex.iv };
+  return [prev, hex, next];
+}
+
+export function midiLabel(midi: number): string {
+  const pc = ((midi % 12) + 12) % 12;
+  const octave = Math.floor(midi / 12) - 1;
+  return `${noteName(pc)}${octave}`;
 }

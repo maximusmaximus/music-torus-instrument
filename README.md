@@ -1,10 +1,13 @@
 # Music torus instrument
 
-Motion, pairing snapshots, and triangle-merge voicing for the musical torus.
+Shapes wait inside the glass. Turning one on drops it into the cavity, and the note follows it across the triangles. Drag stays on the shell. Drag past the ring removes a shape. A plus adds another, up to nine.
 
-Each object sounds the triangle it touches. The merge count is 1, 2, or 3 connected triangles, one note each. One is the default. Three is a minor triad. Tilt-right on the near face moves the objects toward screen-right.
+Three voices sit on the selected shape: Glass (singing bowl), Mallet, and Air. Mute quiets the screen that is playing. A paired phone stays silent and only the screen it joined makes sound.
+
+Physics is [Rapier](https://github.com/dimforge/rapier). The shell is a fixed cavity, and gravity follows the tilt of the ring.
 
 ```bash
+npm install
 node --experimental-strip-types --test *.test.ts
 ```
 

@@ -1,5 +1,16 @@
-import { clampMerge, type MergeCount } from "./theory.ts";
-import { clampScale, isShape, type ProbeSpec, type ShapeId } from "./types.ts";
+import { clampDetail, clampMerge, type MergeCount } from "./theory.ts";
+import { SHELF_Y } from "./motion.ts";
+import {
+  clampScale,
+  clampVolume,
+  instrumentFor,
+  isInstrument,
+  isShape,
+  MAX_SHAPES,
+  type InstrumentId,
+  type ProbeSpec,
+  type ShapeId,
+} from "./types.ts";
 
 export type WireProbe = {
   u: number;
@@ -8,17 +19,36 @@ export type WireProbe = {
   vv: number;
   shape: ShapeId;
   scale: number;
+  on: boolean;
+  vol: number;
+  hx: number;
+  hy: number;
+  instrument: InstrumentId;
+  /** Cavity position. Null on older snapshots, which then sit on the glass. */
+  x: number | null;
+  y: number | null;
+  z: number | null;
 };
 
 export type WireState = {
   v: 1;
   inserted: number;
   merge: MergeCount;
+  /** Triangle density slider, 4–18. */
+  detail: number;
+  yaw: number;
+  pitch: number;
+  /** The paired phone asked the sounding device to go quiet. */
+  muted: boolean;
   probes: WireProbe[];
 };
 
 function num(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function coord(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 export function encodeState(state: WireState): string {
@@ -35,13 +65,23 @@ export function decodeState(raw: unknown): WireState | null {
     }
   }
   if (!data || typeof data !== "object") return null;
-  const rec = data as { v?: unknown; inserted?: unknown; merge?: unknown; probes?: unknown };
+  const rec = data as {
+    v?: unknown;
+    inserted?: unknown;
+    merge?: unknown;
+    yaw?: unknown;
+    pitch?: unknown;
+    detail?: unknown;
+    muted?: unknown;
+    probes?: unknown;
+  };
   if (rec.v !== 1 || !Array.isArray(rec.probes)) return null;
   const probes: WireProbe[] = [];
-  for (const item of rec.probes.slice(0, 4)) {
+  for (const item of rec.probes.slice(0, MAX_SHAPES)) {
     if (!item || typeof item !== "object") return null;
     const p = item as Record<string, unknown>;
     if (!isShape(p.shape)) return null;
+    const index = probes.length;
     probes.push({
       u: num(p.u),
       v: num(p.v),
@@ -49,17 +89,35 @@ export function decodeState(raw: unknown): WireState | null {
       vv: num(p.vv),
       shape: p.shape,
       scale: clampScale(num(p.scale, 1)),
+      on: p.on === true,
+      vol: clampVolume(num(p.vol, 0.8)),
+      hx: num(p.hx, (index - 1) * 1.2),
+      hy: num(p.hy, SHELF_Y),
+      instrument: isInstrument(p.instrument) ? p.instrument : instrumentFor(p.shape),
+      x: coord(p.x),
+      y: coord(p.y),
+      z: coord(p.z),
     });
   }
-  if (probes.length !== 4) return null;
+  if (probes.length < 1) return null;
   return {
     v: 1,
-    inserted: Math.min(1, Math.max(0, num(rec.inserted))),
+    inserted: Math.min(1, Math.max(0, num(rec.inserted, 1))),
     merge: clampMerge(num(rec.merge, 1)),
+    detail: clampDetail(num(rec.detail, 6)),
+    yaw: Math.min(1.15, Math.max(-1.15, num(rec.yaw, 0))),
+    pitch: Math.min(1.05, Math.max(-1.05, num(rec.pitch, 0))),
+    muted: rec.muted === true,
     probes,
   };
 }
 
 export function specsFromWire(probes: WireProbe[]): ProbeSpec[] {
-  return probes.map((p) => ({ shape: p.shape, scale: p.scale }));
+  return probes.map((p) => ({
+    shape: p.shape,
+    scale: p.scale,
+    on: p.on,
+    volume: p.vol,
+    instrument: p.instrument,
+  }));
 }

@@ -37,12 +37,43 @@ export function torusPoint(u: number, v: number, R = MAJOR_R, rad = MINOR_R): Ve
   };
 }
 
+/** Distance off the skin. The inner wall sits further into the opening so it stays visible. */
+export function shellGap(v: number, radius: number): number {
+  const intoHole = Math.max(0, -Math.cos(v));
+  return radius + 0.04 + intoHole * 0.32;
+}
+
 export function torusNormal(u: number, v: number): Vec3 {
   return {
     x: Math.cos(v) * Math.cos(u),
     y: Math.sin(v),
     z: Math.cos(v) * Math.sin(u),
   };
+}
+
+/** A point inside the tube, just under the glass at (u, v). */
+export function cavityAnchor(u: number, v: number, radius: number): Vec3 {
+  const skin = torusPoint(u, v);
+  const n = torusNormal(u, v);
+  const inset = Math.min(MINOR_R * 0.62, Math.max(0.12, MINOR_R - radius - 0.05));
+  return {
+    x: skin.x - n.x * inset,
+    y: skin.y - n.y * inset,
+    z: skin.z - n.z * inset,
+  };
+}
+
+/** Distance from the tube centerline. Inside the glass this is below MINOR_R. */
+export function tubeDistance(p: Vec3): number {
+  return Math.hypot(Math.hypot(p.x, p.z) - MAJOR_R, p.y);
+}
+
+/** Angles of a point that already lies on or near the torus. */
+export function pointToTorus(p: Vec3, R = MAJOR_R): { u: number; v: number } {
+  const u = Math.atan2(p.z, p.x);
+  const radial = Math.hypot(p.x, p.z) - R;
+  const v = Math.atan2(p.y, radial);
+  return { u: wrap(u), v: wrap(v) };
 }
 
 /**
@@ -54,16 +85,170 @@ export function driveToAngular(drive: Drive): { du: number; dv: number } {
   return { du: -drive.screenX, dv: drive.screenY };
 }
 
-const ACCEL = 2.6;
-const MAX_SPEED = 1.85;
-const DAMP = 2.7;
-const SEPARATION = 0.32;
+const ACCEL = 10;
+const MAX_SPEED = 5.6;
+const DAMP = 2.4;
 
-export function stepBodies(bodies: ProbeBody[], drive: Drive, dt: number): ProbeBody[] {
+function tangentStep(u: number, v: number, dx: number, dy: number, dz: number): { du: number; dv: number } {
+  const eps = 0.02;
+  const p = torusPoint(u, v);
+  const pu = torusPoint(wrap(u + eps), v);
+  const pv = torusPoint(u, wrap(v + eps));
+  const tux = (pu.x - p.x) / eps;
+  const tuy = (pu.y - p.y) / eps;
+  const tuz = (pu.z - p.z) / eps;
+  const tvx = (pv.x - p.x) / eps;
+  const tvy = (pv.y - p.y) / eps;
+  const tvz = (pv.z - p.z) / eps;
+  const a11 = tux * tux + tuy * tuy + tuz * tuz;
+  const a22 = tvx * tvx + tvy * tvy + tvz * tvz;
+  const a12 = tux * tvx + tuy * tvy + tuz * tvz;
+  const b1 = tux * dx + tuy * dy + tuz * dz;
+  const b2 = tvx * dx + tvy * dy + tvz * dz;
+  const det = a11 * a22 - a12 * a12;
+  if (Math.abs(det) < 1e-6) return { du: 0, dv: 0 };
+  return { du: (b1 * a22 - b2 * a12) / det, dv: (a11 * b2 - a12 * b1) / det };
+}
+
+/** Push overlapping shapes apart on the surface. A locked index is the one the finger is holding. */
+export function resolveSurface(bodies: ProbeBody[], radii: number[], locked: number | null): void {
+  for (let iter = 0; iter < 3; iter++) {
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i];
+        const b = bodies[j];
+        const ra = radii[i] ?? 0;
+        const rb = radii[j] ?? 0;
+        if (!a || !b || ra <= 0 || rb <= 0) continue;
+        const pa = torusPoint(a.u, a.v);
+        const pb = torusPoint(b.u, b.v);
+        let dx = pa.x - pb.x;
+        let dy = pa.y - pb.y;
+        let dz = pa.z - pb.z;
+        let dist = Math.hypot(dx, dy, dz);
+        const min = ra + rb;
+        if (dist >= min) continue;
+        if (dist < 1e-4) {
+          dx = 0.02;
+          dy = 0;
+          dz = 0;
+          dist = 0.02;
+        }
+        const overlap = min - dist;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const nz = dz / dist;
+        let pushA = overlap * 0.5;
+        let pushB = overlap * 0.5;
+        if (locked === i) {
+          pushA = overlap;
+          pushB = 0;
+        } else if (locked === j) {
+          pushA = 0;
+          pushB = overlap;
+        }
+        if (pushA > 0) {
+          const step = tangentStep(a.u, a.v, nx * pushA, ny * pushA, nz * pushA);
+          a.u = wrap(a.u + step.du);
+          a.v = wrap(a.v + step.dv);
+          a.vu *= 0.35;
+          a.vv *= 0.35;
+        }
+        if (pushB > 0) {
+          const step = tangentStep(b.u, b.v, -nx * pushB, -ny * pushB, -nz * pushB);
+          b.u = wrap(b.u + step.du);
+          b.v = wrap(b.v + step.dv);
+          b.vu *= 0.35;
+          b.vv *= 0.35;
+        }
+      }
+    }
+  }
+}
+
+export type ShelfSpot = { x: number; y: number };
+
+/** Starting row, low in front of the torus so the shapes sit clear of the shell. */
+export const SHELF_Y = -0.82;
+export const SHELF_Z = 5.55;
+
+export function defaultShelf(index: number): ShelfSpot {
+  return { x: (index - 1) * 1.2, y: SHELF_Y };
+}
+
+export function clampShelf(spot: ShelfSpot): void {
+  spot.x = Math.min(2.6, Math.max(-2.6, spot.x));
+  spot.y = Math.min(0.8, Math.max(-1.9, spot.y));
+}
+
+/** The starting lineup, in front of the torus. Dragging here is where shapes are parked. */
+export function shelfPoint(spot: ShelfSpot): Vec3 {
+  return { x: spot.x, y: spot.y, z: SHELF_Z };
+}
+
+/** Shelf x runs along the near face. Placement lands on the inner wall, in the opening. */
+export function shelfToSurface(spot: ShelfSpot): { u: number; v: number } {
+  return {
+    u: wrap(Math.PI / 2 - spot.x / MAJOR_R),
+    v: wrap(Math.PI + (spot.y - SHELF_Y) / MINOR_R),
+  };
+}
+
+/** Held shape stops at the contact. The neighbor stays put. */
+export function resolveShelf(spots: ShelfSpot[], radii: number[], locked: number | null): void {
+  for (let iter = 0; iter < 4; iter++) {
+    for (let i = 0; i < spots.length; i++) {
+      for (let j = i + 1; j < spots.length; j++) {
+        const a = spots[i];
+        const b = spots[j];
+        const ra = radii[i] ?? 0;
+        const rb = radii[j] ?? 0;
+        if (!a || !b || ra <= 0 || rb <= 0) continue;
+        let dx = a.x - b.x;
+        let dy = a.y - b.y;
+        let dist = Math.hypot(dx, dy);
+        const min = ra + rb;
+        if (dist >= min) continue;
+        if (dist < 1e-4) {
+          dx = 1;
+          dy = 0;
+          dist = 1;
+        }
+        const overlap = min - dist;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        if (locked === i) {
+          a.x += nx * overlap;
+          a.y += ny * overlap;
+        } else if (locked === j) {
+          b.x -= nx * overlap;
+          b.y -= ny * overlap;
+        } else {
+          a.x += nx * overlap * 0.5;
+          a.y += ny * overlap * 0.5;
+          b.x -= nx * overlap * 0.5;
+          b.y -= ny * overlap * 0.5;
+        }
+        clampShelf(a);
+        clampShelf(b);
+      }
+    }
+  }
+}
+
+export function stepBodies(
+  bodies: ProbeBody[],
+  drive: Drive,
+  dt: number,
+  pose: TorusPose = { yaw: 0, pitch: 0, vy: 0, vp: 0 },
+  radii: number[] = [],
+  locked: number | null = null,
+): ProbeBody[] {
   const d = Math.min(Math.max(dt, 0), 0.05);
-  const ang = driveToAngular(drive);
   const keep = Math.exp(-DAMP * d);
-  const next = bodies.map((b) => {
+  const next = bodies.map((b, i) => {
+    if (i === locked) return { ...b, vu: 0, vv: 0 };
+    const ang = screenAngular(b.u, b.v, pose, drive);
     let vu = b.vu * keep + ang.du * ACCEL * (1 - keep);
     let vv = b.vv * keep + ang.dv * ACCEL * (1 - keep);
     const sp = Math.hypot(vu, vv);
@@ -73,25 +258,140 @@ export function stepBodies(bodies: ProbeBody[], drive: Drive, dt: number): Probe
     }
     return { u: wrap(b.u + vu * d), v: wrap(b.v + vv * d), vu, vv };
   });
-
-  for (let i = 0; i < next.length; i++) {
-    for (let j = i + 1; j < next.length; j++) {
-      const a = next[i];
-      const b = next[j];
-      if (!a || !b) continue;
-      const du = angDiff(a.u, b.u);
-      const dv = angDiff(a.v, b.v);
-      const dist = Math.hypot(du, dv);
-      if (dist < SEPARATION && dist > 1e-5) {
-        const push = ((SEPARATION - dist) / dist) * 0.4;
-        a.u = wrap(a.u + du * push);
-        a.v = wrap(a.v + dv * push);
-        b.u = wrap(b.u - du * push);
-        b.v = wrap(b.v - dv * push);
-      }
-    }
-  }
+  if (radii.some((radius) => radius > 0)) resolveSurface(next, radii, locked);
   return next;
+}
+
+export type TorusPose = {
+  yaw: number;
+  pitch: number;
+  vy: number;
+  vp: number;
+};
+
+export const YAW_LIMIT = 1.15;
+export const PITCH_LIMIT = 1.05;
+
+const POSE_DAMP = 3.2;
+
+/** Heavy spin: velocity chases the drag, then friction stops it inside the stops. */
+export function stepPose(
+  pose: TorusPose,
+  drag: { yaw: number; pitch: number },
+  dt: number,
+): TorusPose {
+  const d = Math.min(Math.max(dt, 0), 0.05);
+  const keep = Math.exp(-POSE_DAMP * d);
+  let vy = pose.vy * keep + drag.yaw * (1 - keep);
+  let vp = pose.vp * keep + drag.pitch * (1 - keep);
+  let yaw = pose.yaw + vy * d;
+  let pitch = pose.pitch + vp * d;
+  if (yaw > YAW_LIMIT) {
+    yaw = YAW_LIMIT;
+    if (vy > 0) vy = 0;
+  } else if (yaw < -YAW_LIMIT) {
+    yaw = -YAW_LIMIT;
+    if (vy < 0) vy = 0;
+  }
+  if (pitch > PITCH_LIMIT) {
+    pitch = PITCH_LIMIT;
+    if (vp > 0) vp = 0;
+  } else if (pitch < -PITCH_LIMIT) {
+    pitch = -PITCH_LIMIT;
+    if (vp < 0) vp = 0;
+  }
+  return { yaw, pitch, vy, vp };
+}
+
+/** three.js Euler order YXZ, z = 0. Matches `group.rotation`. */
+export function posePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3 {
+  const a = Math.cos(pose.pitch);
+  const b = Math.sin(pose.pitch);
+  const c = Math.cos(pose.yaw);
+  const d = Math.sin(pose.yaw);
+  return {
+    x: c * p.x - d * p.z,
+    y: d * b * p.x + a * p.y + c * b * p.z,
+    z: d * a * p.x - b * p.y + c * a * p.z,
+  };
+}
+
+/** Inverse of `posePoint`. World down becomes the gravity the cavity feels when the ring tilts. */
+export function unposePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3 {
+  const a = Math.cos(pose.pitch);
+  const b = Math.sin(pose.pitch);
+  const c = Math.cos(pose.yaw);
+  const d = Math.sin(pose.yaw);
+  return {
+    x: c * p.x + d * b * p.y + d * a * p.z,
+    y: a * p.y - b * p.z,
+    z: -d * p.x + c * b * p.y + c * a * p.z,
+  };
+}
+
+/**
+ * Angular step whose world motion matches the screen.
+ * At the front face with no pose this is the same sign as `driveToAngular`.
+ */
+export function screenAngular(
+  u: number,
+  v: number,
+  pose: { yaw: number; pitch: number },
+  drive: Drive,
+): { du: number; dv: number } {
+  const eps = 0.02;
+  const p = posePoint(pose, torusPoint(u, v));
+  const pu = posePoint(pose, torusPoint(u + eps, v));
+  const pv = posePoint(pose, torusPoint(u, v + eps));
+  const dxdu = (pu.x - p.x) / eps;
+  const dydu = (pu.y - p.y) / eps;
+  const dxdv = (pv.x - p.x) / eps;
+  const dydv = (pv.y - p.y) / eps;
+  const det = dxdu * dydv - dxdv * dydu;
+  if (Math.abs(det) < 1e-4) return driveToAngular(drive);
+  const du = (drive.screenX * dydv - drive.screenY * dxdv) / det;
+  const dv = (dxdu * drive.screenY - dydu * drive.screenX) / det;
+  const len = Math.hypot(du, dv);
+  const old = driveToAngular(drive);
+  const oldLen = Math.hypot(old.du, old.dv);
+  if (len < 1e-6 || oldLen < 1e-6) return { du: 0, dv: 0 };
+  return { du: (du / len) * oldLen, dv: (dv / len) * oldLen };
+}
+
+/**
+ * Exact surface step for a pointer pull. `screenX` / `screenY` are world units
+ * (screen-right / screen-up), not a unit drive. The shape stays on the shell
+ * and moves the way the pointer moved, including around a bend.
+ */
+export function followScreen(
+  u: number,
+  v: number,
+  pose: { yaw: number; pitch: number },
+  screenX: number,
+  screenY: number,
+): { du: number; dv: number } {
+  const eps = 0.02;
+  const p = posePoint(pose, torusPoint(u, v));
+  const pu = posePoint(pose, torusPoint(u + eps, v));
+  const pv = posePoint(pose, torusPoint(u, v + eps));
+  const dxdu = (pu.x - p.x) / eps;
+  const dydu = (pu.y - p.y) / eps;
+  const dxdv = (pv.x - p.x) / eps;
+  const dydv = (pv.y - p.y) / eps;
+  const det = dxdu * dydv - dxdv * dydu;
+  if (Math.abs(det) < 1e-5) {
+    const ang = driveToAngular({ screenX, screenY });
+    return { du: ang.du * 0.35, dv: ang.dv * 0.35 };
+  }
+  let du = (screenX * dydv - screenY * dxdv) / det;
+  let dv = (dxdu * screenY - dydu * screenX) / det;
+  const len = Math.hypot(du, dv);
+  const cap = 0.9;
+  if (len > cap) {
+    du *= cap / len;
+    dv *= cap / len;
+  }
+  return { du, dv };
 }
 
 export function easeOutCubic(t: number): number {
@@ -109,5 +409,5 @@ export function mix3(a: Vec3, b: Vec3, t: number): Vec3 {
 
 /** Where a probe waits, in front of the torus, before it is set into the surface. */
 export function hoverPoint(index: number): Vec3 {
-  return { x: (index - 1.5) * 0.78, y: 0.2, z: 3.15 };
+  return shelfPoint(defaultShelf(index));
 }

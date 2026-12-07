@@ -6,11 +6,59 @@ const sample: WireState = {
   v: 1,
   inserted: 1,
   merge: 1,
+  detail: 6,
+  yaw: 0.2,
+  pitch: -0.1,
+  muted: false,
   probes: [
-    { u: 1, v: 0.2, vu: 0, vv: 0, shape: "sphere", scale: 1 },
-    { u: 2, v: 0.4, vu: 0.1, vv: 0, shape: "cone", scale: 0.8 },
-    { u: 3, v: 1, vu: 0, vv: 0.2, shape: "icosa", scale: 1.2 },
-    { u: 4, v: 2, vu: 0, vv: 0, shape: "torus", scale: 0.6 },
+    {
+      u: 1,
+      v: 0.2,
+      vu: 0,
+      vv: 0,
+      shape: "sphere",
+      scale: 1,
+      on: true,
+      vol: 0.8,
+      hx: -1.2,
+      hy: -0.95,
+      instrument: "glass",
+      x: 0.2,
+      y: 1.1,
+      z: 2.4,
+    },
+    {
+      u: 2,
+      v: 0.4,
+      vu: 0.1,
+      vv: 0,
+      shape: "triangle",
+      scale: 0.8,
+      on: true,
+      vol: 0.5,
+      hx: 0,
+      hy: -0.95,
+      instrument: "mallet",
+      x: null,
+      y: null,
+      z: null,
+    },
+    {
+      u: 3,
+      v: 1,
+      vu: 0,
+      vv: 0.2,
+      shape: "box",
+      scale: 1.2,
+      on: false,
+      vol: 0,
+      hx: 1.2,
+      hy: -0.95,
+      instrument: "air",
+      x: -0.4,
+      y: -0.2,
+      z: 1.5,
+    },
   ],
 };
 
@@ -21,8 +69,16 @@ describe("wire state", () => {
   });
 
   it("defaults a missing merge count to one triangle", () => {
-    const raw = { v: 1, inserted: 1, probes: sample.probes };
-    assert.equal(decodeState(raw)?.merge, 1);
+    const bare = { ...sample.probes[0], x: undefined, y: undefined, z: undefined };
+    const raw = { v: 1, inserted: 1, probes: [bare] };
+    const back = decodeState(raw);
+    assert.equal(back?.merge, 1);
+    assert.equal(back?.yaw, 0);
+    assert.equal(back?.pitch, 0);
+    assert.equal(back?.muted, false);
+    assert.equal(back?.probes[0]?.instrument, "glass");
+    assert.equal(back?.probes[0]?.x, null);
+    assert.equal(back?.probes[0]?.on, true);
   });
 
   it("rejects a short or corrupt payload", () => {
