@@ -13,6 +13,15 @@ import {
   shelfToSurface,
   stepBodies,
   stepPose,
+  coastPose,
+  blendSpin,
+  gyroToPose,
+  composePose,
+  SPIN_CAP,
+  trackPoint,
+  tumble,
+  TUMBLE,
+  wrapPi,
   PITCH_LIMIT,
   YAW_LIMIT,
   pointToTorus,
@@ -116,6 +125,13 @@ describe("drive", () => {
     assert.ok(after.x > before.x + 0.04);
   });
 
+  it("spins a point the same way the glass does", () => {
+    const got = posePoint({ yaw: 0.62, pitch: 0.92 }, { x: 0.2, y: -0.4, z: 1.7 });
+    assert.ok(Math.abs(got.x - 0.5763) < 0.002, `x ${got.x}`);
+    assert.ok(Math.abs(got.y - -1.5949) < 0.002, `y ${got.y}`);
+    assert.ok(Math.abs(got.z - 0.463) < 0.002, `z ${got.z}`);
+  });
+
   it("keeps two placed shapes from sharing the same point", () => {
     const bodies: ProbeBody[] = [
       { u: FRONT, v: 0, vu: 0, vv: 0 },
@@ -156,5 +172,68 @@ describe("torus pose", () => {
     assert.ok(pose.yaw <= YAW_LIMIT + 1e-6);
     assert.ok(pose.pitch <= PITCH_LIMIT + 1e-6);
     assert.ok(pose.pitch > 0.7);
+  });
+
+  it("pulls the grabbed point the way the hand moved", () => {
+    const project = (yaw: number, pitch: number) => ({ x: yaw, y: -pitch });
+    const down = trackPoint(0, 0, project, { x: 0, y: -0.4 });
+    assert.ok(down.pitch > 0.35, `pull down should lower the point, pitch ${down.pitch}`);
+    assert.ok(Math.abs(down.yaw) < 0.05);
+    const right = trackPoint(0, 0, project, { x: 0.3, y: 0 });
+    assert.ok(right.yaw > 0.25, `pull right should carry the point right, yaw ${right.yaw}`);
+    const capped = trackPoint(0, 0, project, { x: 4, y: -4 });
+    assert.ok(capped.yaw <= YAW_LIMIT + 1e-6);
+    assert.ok(capped.pitch <= PITCH_LIMIT + 1e-6);
+  });
+
+  it("keeps turning when the rim is pulled down over the edge", () => {
+    const start = 0.92;
+    const pulled = 320;
+    const next = tumble(0.62, start, 0, pulled);
+    const traveled = start + pulled * TUMBLE;
+    assert.ok(traveled > Math.PI, "a pull the length of the ring flips it");
+    assert.ok(Math.abs(next.pitch - wrapPi(traveled)) < 1e-9);
+    assert.ok(Math.abs(next.pitch) < Math.PI);
+    const up = tumble(0, 0, 0, -200);
+    assert.ok(up.pitch < -2, "pulling up turns the rim the other way");
+  });
+
+  it("keeps a spin going, then lets it slow unless it is locked", () => {
+    let pose = { yaw: 0, pitch: 0, vy: 2, vp: 0 };
+    pose = coastPose(pose, 1 / 60, false);
+    assert.ok(pose.yaw > 0);
+    assert.ok(pose.vy < 2);
+    let locked = { yaw: 0, pitch: 0, vy: 2, vp: 0 };
+    for (let i = 0; i < 90; i++) locked = coastPose(locked, 1 / 60, true);
+    assert.ok(Math.abs(locked.vy - 2) < 1e-6);
+    assert.ok(locked.yaw > 2.5);
+  });
+
+  it("adds a faster flick and can pass a full turn", () => {
+    const next = blendSpin({ vy: 1.2, vp: 0 }, { vy: 1.4, vp: 0 }, false);
+    assert.ok(next.vy > 2.4);
+    const capped = blendSpin({ vy: SPIN_CAP, vp: 0 }, { vy: 2, vp: 0 }, false);
+    assert.ok(Math.abs(capped.vy - SPIN_CAP) < 1e-6);
+    const parked = blendSpin({ vy: 2, vp: 0 }, { vy: 3, vp: 0 }, true);
+    assert.equal(parked.vy, 0);
+    let pose = { yaw: 3, pitch: -3, vy: 2, vp: -2 };
+    for (let i = 0; i < 8; i++) pose = coastPose(pose, 0.05, true);
+    assert.ok(Math.abs(pose.yaw) <= Math.PI);
+    assert.ok(Math.abs(pose.pitch) <= Math.PI);
+    assert.ok(pose.yaw < 0, `a locked spin keeps going past a full turn, yaw ${pose.yaw}`);
+    assert.ok(Math.abs(pose.vy - 2) < 1e-6);
+  });
+
+  it("turns the glass with the phone, in landscape and portrait", () => {
+    const portrait = gyroToPose(20, 0, { b: 0, g: 0 }, 0);
+    assert.ok(portrait.pitch > 0.3, "top of the screen toward you pitches down");
+    assert.ok(Math.abs(portrait.yaw) < 1e-6);
+    const rolled = gyroToPose(0, 20, { b: 0, g: 0 }, 0);
+    assert.ok(rolled.yaw < -0.3, "right edge down yaws the near face right");
+    const land = gyroToPose(0, 20, { b: 0, g: 0 }, 90);
+    assert.ok(land.pitch < -0.3);
+    const both = composePose({ yaw: 2.8, pitch: 0.4 }, { yaw: 0.5, pitch: -0.2 });
+    assert.ok(Math.abs(both.yaw) <= Math.PI);
+    assert.ok(both.pitch > 0.15 && both.pitch < 0.25);
   });
 });

@@ -1,5 +1,6 @@
 import { clampDetail, clampMerge, type MergeCount } from "./theory.ts";
-import { SHELF_Y } from "./motion.ts";
+import { LIFT_CAP } from "./gestures.ts";
+import { SHELF_Y, SPIN_CAP, wrapPi } from "./motion.ts";
 import {
   clampScale,
   clampVolume,
@@ -38,6 +39,11 @@ export type WireState = {
   detail: number;
   yaw: number;
   pitch: number;
+  /** Spin kept between packets so a paired screen does not step. */
+  vy: number;
+  vp: number;
+  /** Vertical slide from a two-finger drag. Up is positive. */
+  lift: number;
   /** The paired phone asked the sounding device to go quiet. */
   muted: boolean;
   probes: WireProbe[];
@@ -71,6 +77,9 @@ export function decodeState(raw: unknown): WireState | null {
     merge?: unknown;
     yaw?: unknown;
     pitch?: unknown;
+    vy?: unknown;
+    vp?: unknown;
+    lift?: unknown;
     detail?: unknown;
     muted?: unknown;
     probes?: unknown;
@@ -99,14 +108,16 @@ export function decodeState(raw: unknown): WireState | null {
       z: coord(p.z),
     });
   }
-  if (probes.length < 1) return null;
   return {
     v: 1,
     inserted: Math.min(1, Math.max(0, num(rec.inserted, 1))),
     merge: clampMerge(num(rec.merge, 1)),
     detail: clampDetail(num(rec.detail, 6)),
-    yaw: Math.min(1.15, Math.max(-1.15, num(rec.yaw, 0))),
-    pitch: Math.min(1.05, Math.max(-1.05, num(rec.pitch, 0))),
+    yaw: wrapPi(num(rec.yaw, 0)),
+    pitch: wrapPi(num(rec.pitch, 0)),
+    vy: Math.min(SPIN_CAP, Math.max(-SPIN_CAP, num(rec.vy, 0))),
+    vp: Math.min(SPIN_CAP, Math.max(-SPIN_CAP, num(rec.vp, 0))),
+    lift: Math.min(LIFT_CAP, Math.max(-LIFT_CAP, num(rec.lift, 0))),
     muted: rec.muted === true,
     probes,
   };

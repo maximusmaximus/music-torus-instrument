@@ -2,8 +2,8 @@ export const SHAPES = ["sphere", "triangle", "box"] as const;
 
 export type ShapeId = (typeof SHAPES)[number];
 
-/** Three voices that sit well in a glass torus: bowl, mallet, breath. */
-export const INSTRUMENTS = ["glass", "mallet", "air"] as const;
+/** Five voices that sit in the glass: bowl, bar, breath, chime, bow. */
+export const INSTRUMENTS = ["glass", "mallet", "air", "bell", "string"] as const;
 
 export type InstrumentId = (typeof INSTRUMENTS)[number];
 
@@ -20,13 +20,9 @@ export type ProbeSpec = {
   instrument: InstrumentId;
 };
 
-export const DEFAULT_SPECS: ProbeSpec[] = [
-  { shape: "sphere", scale: 1, on: false, volume: 0.8, instrument: "glass" },
-  { shape: "triangle", scale: 1, on: false, volume: 0.8, instrument: "mallet" },
-  { shape: "box", scale: 0.95, on: false, volume: 0.8, instrument: "air" },
-];
+export const DEFAULT_SPECS: ProbeSpec[] = [];
 
-export const SPEC_KEY = "torus-specs-v4";
+export const SPEC_KEY = "torus-specs-v5";
 
 export function clampScale(n: number): number {
   if (!Number.isFinite(n)) return 1;
@@ -56,4 +52,12 @@ export function instrumentFor(shape: ShapeId): InstrumentId {
 export function shapeRadius(shape: ShapeId, scale: number): number {
   const base = shape === "sphere" ? 0.17 : shape === "box" ? 0.2 : 0.22;
   return base * clampScale(scale);
+}
+
+/** Farthest point of the visible shape from its center. The whole shape must stay under the glass. */
+export function shapeReach(shape: ShapeId, scale: number): number {
+  const s = clampScale(scale);
+  if (shape === "box") return 0.13 * Math.sqrt(3) * s;
+  if (shape === "triangle") return 0.22 * s;
+  return 0.16 * s;
 }

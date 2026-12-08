@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { decodeState, encodeState, type WireState } from "./protocol.ts";
+import { LIFT_CAP } from "./gestures.ts";
+import { SPIN_CAP } from "./motion.ts";
 
 const sample: WireState = {
   v: 1,
@@ -9,6 +11,9 @@ const sample: WireState = {
   detail: 6,
   yaw: 0.2,
   pitch: -0.1,
+  vy: 0.4,
+  vp: -0.2,
+  lift: 0.3,
   muted: false,
   probes: [
     {
@@ -75,6 +80,9 @@ describe("wire state", () => {
     assert.equal(back?.merge, 1);
     assert.equal(back?.yaw, 0);
     assert.equal(back?.pitch, 0);
+    assert.equal(back?.vy, 0);
+    assert.equal(back?.vp, 0);
+    assert.equal(back?.lift, 0);
     assert.equal(back?.muted, false);
     assert.equal(back?.probes[0]?.instrument, "glass");
     assert.equal(back?.probes[0]?.x, null);
@@ -83,7 +91,23 @@ describe("wire state", () => {
 
   it("rejects a short or corrupt payload", () => {
     assert.equal(decodeState("{"), null);
-    assert.equal(decodeState({ v: 1, inserted: 1, probes: [] }), null);
+    assert.equal(decodeState({ v: 1, inserted: 1, probes: [] })?.probes.length, 0);
     assert.equal(decodeState({ v: 2, inserted: 1, probes: sample.probes }), null);
+  });
+
+  it("keeps a flipped pose and a spin instead of clamping them", () => {
+    const back = decodeState({ ...sample, yaw: 2.8, pitch: -2.4, vy: 99, vp: -0.5 });
+    assert.equal(back?.yaw, 2.8);
+    assert.equal(back?.pitch, -2.4);
+    assert.equal(back?.vy, SPIN_CAP);
+    assert.equal(back?.vp, -0.5);
+    const lifted = decodeState({ ...sample, lift: 9 });
+    assert.equal(lifted?.lift, LIFT_CAP);
+    const dropped = decodeState({ ...sample, lift: -0.4 });
+    assert.equal(dropped?.lift, -0.4);
+    const wrapped = decodeState({ ...sample, yaw: 4, pitch: -4 });
+    assert.ok(wrapped);
+    assert.ok(Math.abs(wrapped.yaw) <= Math.PI);
+    assert.ok(Math.abs(wrapped.yaw - 2.8) > 0.5);
   });
 });

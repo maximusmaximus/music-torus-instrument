@@ -28,6 +28,131 @@ export function angDiff(a: number, b: number): number {
   return wrap(a - b + Math.PI) - Math.PI;
 }
 
+/** Angle folded into (−π, π]. A full turn is the same pose, so a flip can continue. */
+export function wrapPi(a: number): number {
+  if (a >= -Math.PI && a < Math.PI) return a;
+  return wrap(a + Math.PI) - Math.PI;
+}
+
+/**
+ * Radians the ring turns per pixel. A pull about as long as the ring's radius
+ * carries the rim over the bottom and flips the torus.
+ */
+export const TUMBLE = 0.012;
+
+/**
+ * Keep turning with the hand. Pull down and the rim travels down, then over.
+ * There is no stop: another pull flips it the rest of the way.
+ */
+export function tumble(
+  yaw: number,
+  pitch: number,
+  dx: number,
+  dy: number,
+): { yaw: number; pitch: number } {
+  return {
+    yaw: wrapPi(yaw - dx * TUMBLE),
+    pitch: wrapPi(pitch + dy * TUMBLE),
+  };
+}
+
+/** How fast a free spin fades, per second. A flick lasts a few seconds, then settles. */
+export const COAST_DAMP = 0.35;
+/** Fastest spin, radians per second. Another flick in the same direction adds until this. */
+export const SPIN_CAP = 7.5;
+
+/** Keep the current spin. Locked holds the rate; unlocked lets it slow, and never hits a rail. */
+export function coastPose(pose: TorusPose, dt: number, locked: boolean): TorusPose {
+  const d = Math.min(Math.max(dt, 0), 0.05);
+  const keep = locked ? 1 : Math.exp(-COAST_DAMP * d);
+  let vy = pose.vy * keep;
+  let vp = pose.vp * keep;
+  const sp = Math.hypot(vy, vp);
+  if (sp > SPIN_CAP) {
+    vy *= SPIN_CAP / sp;
+    vp *= SPIN_CAP / sp;
+  }
+  if (!locked && sp < 0.02) {
+    vy = 0;
+    vp = 0;
+  }
+  return {
+    yaw: wrapPi(pose.yaw + vy * d),
+    pitch: wrapPi(pose.pitch + vp * d),
+    vy,
+    vp,
+  };
+}
+
+/** Pointer travel over `dt` seconds, as spin to add. Right is −yaw, down is +pitch. */
+export function flickVelocity(dx: number, dy: number, dt: number): { vy: number; vp: number } {
+  const d = Math.min(0.12, Math.max(dt, 0.008));
+  return { vy: (-dx * TUMBLE) / d, vp: (dy * TUMBLE) / d };
+}
+
+/** A new flick adds to the spin already going. Holding still parks it. */
+export function blendSpin(
+  prev: { vy: number; vp: number },
+  flick: { vy: number; vp: number },
+  stopped: boolean,
+): { vy: number; vp: number } {
+  if (stopped) return { vy: 0, vp: 0 };
+  let vy = prev.vy + flick.vy;
+  let vp = prev.vp + flick.vp;
+  const sp = Math.hypot(vy, vp);
+  if (sp > SPIN_CAP) {
+    vy *= SPIN_CAP / sp;
+    vp *= SPIN_CAP / sp;
+  }
+  return { vy, vp };
+}
+
+/**
+ * Device tilt in screen space. `angle` is `screen.orientation.angle`.
+ * `right` is positive when the right edge of the screen drops.
+ * `toward` is positive when the top of the screen comes toward the holder.
+ */
+export function screenTilt(
+  beta: number,
+  gamma: number,
+  angle: number,
+): { right: number; toward: number } {
+  const a = ((Math.round(angle) % 360) + 360) % 360;
+  if (a === 90) return { right: beta, toward: -gamma };
+  if (a === 270) return { right: -beta, toward: gamma };
+  if (a === 180) return { right: -gamma, toward: -beta };
+  return { right: gamma, toward: beta };
+}
+
+/**
+ * Phone tilt, relative to a calibration, as torus yaw and pitch.
+ * Pulling the top of the screen toward you pitches the near face down.
+ * Dropping the right edge yaws the near face to the right.
+ */
+export function gyroToPose(
+  beta: number,
+  gamma: number,
+  origin: { b: number; g: number },
+  angle: number,
+): { yaw: number; pitch: number } {
+  const tilt = screenTilt(beta - origin.b, gamma - origin.g, angle);
+  return {
+    yaw: wrapPi((-tilt.right * Math.PI) / 180),
+    pitch: wrapPi((tilt.toward * Math.PI) / 180),
+  };
+}
+
+/** Spin plus the live phone tilt. Both can be turning at once. */
+export function composePose(
+  spin: { yaw: number; pitch: number },
+  tilt: { yaw: number; pitch: number },
+): { yaw: number; pitch: number } {
+  return {
+    yaw: wrapPi(spin.yaw + tilt.yaw),
+    pitch: wrapPi(spin.pitch + tilt.pitch),
+  };
+}
+
 export function torusPoint(u: number, v: number, R = MAJOR_R, rad = MINOR_R): Vec3 {
   const c = R + rad * Math.cos(v);
   return {
@@ -269,8 +394,8 @@ export type TorusPose = {
   vp: number;
 };
 
-export const YAW_LIMIT = 1.15;
-export const PITCH_LIMIT = 1.05;
+export const YAW_LIMIT = 1.55;
+export const PITCH_LIMIT = 1.55;
 
 const POSE_DAMP = 3.2;
 
@@ -303,16 +428,76 @@ export function stepPose(
   return { yaw, pitch, vy, vp };
 }
 
-/** three.js Euler order YXZ, z = 0. Matches `group.rotation`. */
+/**
+ * Turn yaw and pitch so a grabbed point's screen position moves toward `target`.
+ * `project` returns that point in the same space as `target` (NDC: +y is up).
+ * Pulling an edge down therefore carries that edge down.
+ */
+export function trackPoint(
+  yaw: number,
+  pitch: number,
+  project: (yaw: number, pitch: number) => { x: number; y: number } | null,
+  target: { x: number; y: number },
+): { yaw: number; pitch: number } {
+  let y = yaw;
+  let p = pitch;
+  for (let i = 0; i < 5; i++) {
+    const origin = project(y, p);
+    if (!origin) break;
+    const errx = target.x - origin.x;
+    const erry = target.y - origin.y;
+    const err = errx * errx + erry * erry;
+    if (err < 1e-8) break;
+    const eps = 0.002;
+    const byYaw = project(y + eps, p);
+    const byPitch = project(y, p + eps);
+    if (!byYaw || !byPitch) break;
+    const j00 = (byYaw.x - origin.x) / eps;
+    const j10 = (byYaw.y - origin.y) / eps;
+    const j01 = (byPitch.x - origin.x) / eps;
+    const j11 = (byPitch.y - origin.y) / eps;
+    const det = j00 * j11 - j01 * j10;
+    if (Math.abs(det) < 1e-6) break;
+    let dy = (errx * j11 - erry * j01) / det;
+    let dp = (j00 * erry - j10 * errx) / det;
+    const step = Math.hypot(dy, dp);
+    if (step < 1e-6) break;
+    let scale = Math.min(1, 0.22 / step);
+    let bestY = y;
+    let bestP = p;
+    let bestErr = err;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const nextY = Math.max(-YAW_LIMIT, Math.min(YAW_LIMIT, y + dy * scale));
+      const nextP = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, p + dp * scale));
+      const landed = project(nextY, nextP);
+      if (landed) {
+        const nextErr = (target.x - landed.x) ** 2 + (target.y - landed.y) ** 2;
+        if (nextErr < bestErr) {
+          bestErr = nextErr;
+          bestY = nextY;
+          bestP = nextP;
+        }
+      }
+      scale *= 0.5;
+    }
+    if (bestErr >= err - 1e-8) break;
+    if (Math.abs(bestY - y) + Math.abs(bestP - p) < 1e-6) break;
+    y = bestY;
+    p = bestP;
+  }
+  return { yaw: y, pitch: p };
+}
+
+/** three.js Euler order YXZ, z = 0. Same transform as `group.rotation`. */
 export function posePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3 {
   const a = Math.cos(pose.pitch);
   const b = Math.sin(pose.pitch);
   const c = Math.cos(pose.yaw);
   const d = Math.sin(pose.yaw);
   return {
-    x: c * p.x - d * p.z,
-    y: d * b * p.x + a * p.y + c * b * p.z,
-    z: d * a * p.x - b * p.y + c * a * p.z,
+    x: c * p.x + d * b * p.y + a * d * p.z,
+    y: a * p.y - b * p.z,
+    z: -d * p.x + c * b * p.y + a * c * p.z,
   };
 }
 
@@ -323,9 +508,9 @@ export function unposePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3
   const c = Math.cos(pose.yaw);
   const d = Math.sin(pose.yaw);
   return {
-    x: c * p.x + d * b * p.y + d * a * p.z,
-    y: a * p.y - b * p.z,
-    z: -d * p.x + c * b * p.y + c * a * p.z,
+    x: c * p.x - d * p.z,
+    y: d * b * p.x + a * p.y + c * b * p.z,
+    z: a * d * p.x - b * p.y + a * c * p.z,
   };
 }
 

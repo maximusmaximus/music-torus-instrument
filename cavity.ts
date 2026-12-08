@@ -11,7 +11,8 @@ import {
   type TorusPose,
   type Vec3,
 } from "./motion.ts";
-import { shapeRadius, type ProbeSpec, type ShapeId } from "./types.ts";
+import { gridFromDetail, triangleCorners, type TriGrid } from "./theory.ts";
+import { shapeReach, type ProbeSpec, type ShapeId } from "./types.ts";
 
 type Actor = {
   body: RAPIER.RigidBody;
@@ -24,9 +25,10 @@ type Actor = {
 
 /**
  * Rigid bodies inside the glass, stepped by Rapier (dimforge/rapier).
- * The shell is a fixed triangle mesh. Gravity follows the tilt of the ring,
- * so a shape that is switched on falls to the bottom of the cavity and stays
- * inside the surface. A hard clamp catches anything that tunnels.
+ * The shell is the same triangle glass the player sees, with normals facing
+ * the cavity. Gravity follows the tilt of the ring, so a shape that is
+ * switched on falls onto that glass from the inside and stays there. A hard
+ * clamp catches anything that tunnels.
  */
 export class CavityWorld {
   private world: RAPIER.World;
@@ -34,23 +36,37 @@ export class CavityWorld {
   private grab: Vec3 | null = null;
   private grabIndex = -1;
   private pose: TorusPose = { yaw: 0, pitch: 0, vy: 0, vp: 0 };
+  private shell: RAPIER.RigidBody;
+  private glass: RAPIER.Collider | null = null;
+  private glassDetail = -1;
 
-  private constructor(world: RAPIER.World) {
+  private constructor(world: RAPIER.World, shell: RAPIER.RigidBody) {
     this.world = world;
+    this.shell = shell;
   }
 
   static async create(): Promise<CavityWorld> {
     await RAPIER.init();
     const world = new RAPIER.World({ x: 0, y: -9.2, z: 0 });
     const shell = world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-    const mesh = inwardTorus();
-    world.createCollider(
+    const cavity = new CavityWorld(world, shell);
+    cavity.setGlass(6);
+    return cavity;
+  }
+
+  /** Rebuild the collider when the triangle slider moves, so physics matches the glass. */
+  setGlass(detail: number): void {
+    const grid = gridFromDetail(detail);
+    if (grid.v === this.glassDetail) return;
+    this.glassDetail = grid.v;
+    if (this.glass) this.world.removeCollider(this.glass, true);
+    const mesh = glassMesh(grid);
+    this.glass = this.world.createCollider(
       RAPIER.ColliderDesc.trimesh(mesh.vertices, mesh.indices, RAPIER.TriMeshFlags.ORIENTED)
         .setFriction(0.55)
         .setRestitution(0.12),
-      shell,
+      this.shell,
     );
-    return new CavityWorld(world);
   }
 
   /** World-down, expressed in the torus frame, so tilting the ring rolls the shapes. */
@@ -139,12 +155,11 @@ export class CavityWorld {
       const actor = this.actors[i];
       const spec = specs[i];
       if (!actor || !spec || !spec.on) continue;
-      const radius = shapeRadius(spec.shape, spec.scale);
+      const reach = shapeReach(spec.shape, spec.scale);
       const at = vec(actor.body.translation());
-      // Only catch a body that has tunneled through the glass. Resting on the
-      // inside wall is left to the contact solver.
-      if (tubeDistance(at) <= MINOR_R - 0.02) continue;
-      const back = pullInside(at, Math.max(0.08, MINOR_R - radius - 0.08));
+      const limit = Math.max(0.08, MINOR_R - reach - 0.04);
+      if (tubeDistance(at) <= limit) continue;
+      const back = pullInside(at, limit);
       actor.body.setTranslation(back, true);
       const vel = actor.body.linvel();
       actor.body.setLinvel({ x: vel.x * 0.25, y: Math.min(0, vel.y), z: vel.z * 0.25 }, true);
@@ -201,60 +216,66 @@ function pullInside(p: Vec3, limit: number): Vec3 {
 }
 
 function colliderFor(spec: ProbeSpec): RAPIER.ColliderDesc {
-  const radius = shapeRadius(spec.shape, spec.scale);
-  if (spec.shape === "sphere") return RAPIER.ColliderDesc.ball(radius);
-  if (spec.shape === "box") {
-    const h = 0.13 * spec.scale;
-    return RAPIER.ColliderDesc.cuboid(h, h, h);
-  }
-  const t = 0.2 * spec.scale;
-  const raw = [
-    [1, 1, 1],
-    [1, -1, -1],
-    [-1, 1, -1],
-    [-1, -1, 1],
-  ];
-  const points = new Float32Array(12);
-  raw.forEach((p, i) => {
-    const len = Math.hypot(p[0]!, p[1]!, p[2]!);
-    points[i * 3] = (p[0]! / len) * t;
-    points[i * 3 + 1] = (p[1]! / len) * t;
-    points[i * 3 + 2] = (p[2]! / len) * t;
-  });
-  return RAPIER.ColliderDesc.convexHull(points) ?? RAPIER.ColliderDesc.ball(radius);
+  return RAPIER.ColliderDesc.ball(shapeReach(spec.shape, spec.scale));
 }
 
-/** Triangle mesh whose normals point into the tube, so bodies inside the cavity collide. */
-function inwardTorus(): { vertices: Float32Array; indices: Uint32Array } {
-  const nu = 36;
-  const nv = 18;
-  const vertices = new Float32Array(nu * nv * 3);
-  for (let iv = 0; iv < nv; iv++) {
-    for (let iu = 0; iu < nu; iu++) {
-      const u = (iu / nu) * Math.PI * 2;
-      const v = (iv / nv) * Math.PI * 2;
-      const p = torusPoint(u, v);
-      const o = (iv * nu + iu) * 3;
-      vertices[o] = p.x;
-      vertices[o + 1] = p.y;
-      vertices[o + 2] = p.z;
-    }
-  }
-  const indices = new Uint32Array(nu * nv * 6);
+function towardCenterline(p: Vec3, amount: number): Vec3 {
+  const radial = Math.hypot(p.x, p.z) || 1;
+  const cx = (p.x / radial) * MAJOR_R;
+  const cz = (p.z / radial) * MAJOR_R;
+  const dx = p.x - cx;
+  const dy = p.y;
+  const dz = p.z - cz;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const keep = Math.max(0.08, len - amount) / len;
+  return { x: cx + dx * keep, y: dy * keep, z: cz + dz * keep };
+}
+function glassMesh(grid: TriGrid): { vertices: Float32Array; indices: Uint32Array } {
+  const count = grid.u * grid.v * 2;
+  const vertices = new Float32Array(count * 9);
+  const indices = new Uint32Array(count * 3);
+  const shrink = 0.992;
+  let cursor = 0;
   let k = 0;
-  for (let iv = 0; iv < nv; iv++) {
-    for (let iu = 0; iu < nu; iu++) {
-      const a = iv * nu + iu;
-      const b = iv * nu + ((iu + 1) % nu);
-      const c = ((iv + 1) % nv) * nu + iu;
-      const d = ((iv + 1) % nv) * nu + ((iu + 1) % nu);
-      // Flipped winding: normals face the cavity.
-      indices[k++] = a;
-      indices[k++] = c;
-      indices[k++] = b;
-      indices[k++] = b;
-      indices[k++] = c;
-      indices[k++] = d;
+  for (let iv = 0; iv < grid.v; iv++) {
+    for (let iu = 0; iu < grid.u; iu++) {
+      for (const flip of [0, 1] as const) {
+        const corners = triangleCorners({ iu, iv, flip }, grid).map(([u, v]) => torusPoint(u, v));
+        const a = corners[0]!;
+        const b = corners[1]!;
+        const c = corners[2]!;
+        const mid = { x: (a.x + b.x + c.x) / 3, y: (a.y + b.y + c.y) / 3, z: (a.z + b.z + c.z) / 3 };
+        const pts = [a, b, c].map((pt) => {
+          const shrunk = {
+            x: mid.x + (pt.x - mid.x) * shrink,
+            y: mid.y + (pt.y - mid.y) * shrink,
+            z: mid.z + (pt.z - mid.z) * shrink,
+          };
+          return towardCenterline(shrunk, 0.16);
+        });
+        const radial = Math.hypot(mid.x, mid.z) || 1;
+        const ox = mid.x - (mid.x / radial) * MAJOR_R;
+        const oy = mid.y;
+        const oz = mid.z - (mid.z / radial) * MAJOR_R;
+        const e1x = pts[1]!.x - pts[0]!.x;
+        const e1y = pts[1]!.y - pts[0]!.y;
+        const e1z = pts[1]!.z - pts[0]!.z;
+        const e2x = pts[2]!.x - pts[0]!.x;
+        const e2y = pts[2]!.y - pts[0]!.y;
+        const e2z = pts[2]!.z - pts[0]!.z;
+        const nx = e1y * e2z - e1z * e2y;
+        const ny = e1z * e2x - e1x * e2z;
+        const nz = e1x * e2y - e1y * e2x;
+        const outward = nx * ox + ny * oy + nz * oz > 0;
+        const order = outward ? [0, 2, 1] : [0, 1, 2];
+        const base = cursor / 3;
+        for (const pt of pts) {
+          vertices[cursor++] = pt.x;
+          vertices[cursor++] = pt.y;
+          vertices[cursor++] = pt.z;
+        }
+        for (const idx of order) indices[k++] = base + idx;
+      }
     }
   }
   return { vertices, indices };
