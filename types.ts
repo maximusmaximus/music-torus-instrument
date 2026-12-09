@@ -48,6 +48,15 @@ export function instrumentFor(shape: ShapeId): InstrumentId {
   return "glass";
 }
 
+/** The color of a voice, shared by the glass shape and its button. */
+export const INSTRUMENT_COLOR: Record<InstrumentId, number> = {
+  glass: 0x3dfff2,
+  mallet: 0xffe14a,
+  air: 0xd6ff3a,
+  bell: 0xc084fc,
+  string: 0xff2bd6,
+};
+
 /** World radius of a shape sitting in the cavity. */
 export function shapeRadius(shape: ShapeId, scale: number): number {
   const base = shape === "sphere" ? 0.17 : shape === "box" ? 0.2 : 0.22;

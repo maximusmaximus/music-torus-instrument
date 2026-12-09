@@ -1,3 +1,5 @@
+import { wrapPi } from "./motion.ts";
+
 /** How far a pinch must move, in pixels, before it changes the camera. */
 export const PINCH_GAIN = 260;
 
@@ -11,6 +13,27 @@ export type Finger = { x: number; y: number };
 export function liftFromDrag(lift: number, dy: number): number {
   const next = lift - dy * LIFT_GAIN;
   return Math.min(LIFT_CAP, Math.max(-LIFT_CAP, next));
+}
+
+/** Screen angle of the pair. +y is down, so a rising angle is clockwise. */
+export function pairAngle(fingers: Finger[]): number {
+  const a = fingers[0];
+  const b = fingers[1];
+  if (!a || !b) return 0;
+  return Math.atan2(b.y - a.y, b.x - a.x);
+}
+
+/** How far the pair twisted this step. Positive is clockwise on the screen. */
+export function pairTwist(prev: number, next: number): number {
+  return wrapPi(next - prev);
+}
+
+/**
+ * Turn the glass with the fingers. A clockwise twist (right finger down,
+ * left finger up) drops the right side, which is a negative screen roll.
+ */
+export function rollFromTwist(roll: number, clockwise: number): number {
+  return wrapPi(roll - clockwise);
 }
 
 export function centroid(fingers: Finger[]): Finger {
@@ -39,15 +62,16 @@ export function pinchZoom(prevSpan: number, nextSpan: number): number {
 
 export type HandStep =
   | { kind: "one"; dx: number; dy: number; x: number; y: number }
-  | { kind: "two"; dx: number; dy: number; zoom: number }
+  | { kind: "two"; dx: number; dy: number; zoom: number; twist: number }
   | { kind: "none" };
 
 export type HandUp = "end-one" | "end-two" | "idle";
 
 /**
- * One finger reports pixel travel. Two fingers report the same travel for the
- * midpoint (that rotates the glass) and a pinch (that zooms). Lifting one of
- * two fingers ends the gesture; the remaining finger does not keep dragging.
+ * One finger reports pixel travel. Two fingers report midpoint travel (slide
+ * and yaw), a pinch (zoom), and the twist of the pair. One finger up and the
+ * other down rolls the glass that way. Lifting one of two fingers ends the
+ * gesture; the remaining finger does not keep dragging.
  */
 export class HandRig {
   private pts = new Map<number, Finger>();
@@ -55,6 +79,7 @@ export class HandRig {
   private anchor: Finger = { x: 0, y: 0 };
   private mid: Finger = { x: 0, y: 0 };
   private span = 0;
+  private angle = 0;
 
   private pair(): Finger[] {
     return [...this.pts.values()].slice(0, 2);
@@ -66,6 +91,7 @@ export class HandRig {
       const fingers = this.pair();
       this.mid = centroid(fingers);
       this.span = pairSpan(fingers);
+      this.angle = pairAngle(fingers);
       this.mode = "two";
       return "two";
     }
@@ -81,14 +107,18 @@ export class HandRig {
       const fingers = this.pair();
       const mid = centroid(fingers);
       const span = pairSpan(fingers);
+      const angle = pairAngle(fingers);
+      const twist = span < 16 || this.span < 16 ? 0 : pairTwist(this.angle, angle);
       const step: HandStep = {
         kind: "two",
         dx: mid.x - this.mid.x,
         dy: mid.y - this.mid.y,
         zoom: pinchZoom(this.span, span),
+        twist,
       };
       this.mid = mid;
       this.span = span;
+      this.angle = angle;
       return step;
     }
     const dx = x - this.anchor.x;
@@ -105,6 +135,7 @@ export class HandRig {
         const fingers = this.pair();
         this.mid = centroid(fingers);
         this.span = pairSpan(fingers);
+        this.angle = pairAngle(fingers);
         return "idle";
       }
       this.mode = this.pts.size === 0 ? "idle" : "swallow";

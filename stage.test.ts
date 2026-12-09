@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { enterLandscapeStage, isPhoneLayout, orientationMode, shouldLockOrientation } from "./stage.ts";
+import { dockSide, enterLandscapeStage, heldAngle, isPhoneLayout, orientationMode, shouldLockOrientation } from "./stage.ts";
 
 const now = async () => {};
 
@@ -23,6 +23,22 @@ describe("phone layout", () => {
   it("names the orientation the user is holding", () => {
     assert.equal(orientationMode(390, 844), "portrait");
     assert.equal(orientationMode(844, 390), "landscape");
+  });
+
+  it("follows the window when the reported angle is the other way", () => {
+    assert.equal(heldAngle(0, 844, 390), 90);
+    assert.equal(heldAngle(90, 390, 844), 0);
+    assert.equal(heldAngle(270, 844, 390), 270);
+    assert.equal(heldAngle(0, 390, 844), 0);
+    assert.equal(heldAngle(undefined, 844, 390), 90);
+  });
+
+  it("parks the controls where the screen has room", () => {
+    assert.equal(dockSide(390, 844, 47, 34), "split");
+    assert.equal(dockSide(844, 390, 0, 21), "top");
+    assert.equal(dockSide(844, 390, 0, 0), "bottom");
+    assert.equal(dockSide(1280, 800, 0, 0), "bottom");
+    assert.equal(dockSide(390, 700, 20, 0), "bottom");
   });
 });
 

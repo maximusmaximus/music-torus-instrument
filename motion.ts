@@ -108,6 +108,31 @@ export function blendSpin(
 }
 
 /**
+ * Left slows the current spin by 1%, right speeds it up by 1%.
+ * From a standstill, speeding up starts a slow turn so the key still does something.
+ */
+export function scaleSpin(vy: number, vp: number, factor: number): { vy: number; vp: number } {
+  let ny = vy * factor;
+  let np = vp * factor;
+  const sp = Math.hypot(ny, np);
+  if (sp < 0.02) {
+    if (factor > 1) {
+      ny = -0.35;
+      np = 0;
+    } else {
+      ny = 0;
+      np = 0;
+    }
+  }
+  const cap = Math.hypot(ny, np);
+  if (cap > SPIN_CAP) {
+    ny *= SPIN_CAP / cap;
+    np *= SPIN_CAP / cap;
+  }
+  return { vy: ny, vp: np };
+}
+
+/**
  * Device tilt in screen space. `angle` is `screen.orientation.angle`.
  * `right` is positive when the right edge of the screen drops.
  * `toward` is positive when the top of the screen comes toward the holder.
@@ -139,6 +164,30 @@ export function gyroToPose(
   return {
     yaw: wrapPi((-tilt.right * Math.PI) / 180),
     pitch: wrapPi((tilt.toward * Math.PI) / 180),
+  };
+}
+
+/**
+ * A phone held so the screen faces you is tipped back about this far.
+ * Upright or sideways, that attitude is level.
+ */
+export const LEVEL_TOWARD = 40;
+
+/**
+ * How far the phone is from level, in the orientation it is actually held.
+ * Portrait and landscape both read as level when the screen faces you and
+ * the right edge is not dropped. The glass eases toward this, it does not
+ * stick to the first sample.
+ */
+export function levelOffset(
+  beta: number,
+  gamma: number,
+  angle: number,
+): { yaw: number; pitch: number } {
+  const tilt = screenTilt(beta, gamma, angle);
+  return {
+    yaw: wrapPi((-tilt.right * Math.PI) / 180),
+    pitch: wrapPi(((tilt.toward - LEVEL_TOWARD) * Math.PI) / 180),
   };
 }
 
@@ -488,29 +537,44 @@ export function trackPoint(
   return { yaw: y, pitch: p };
 }
 
-/** three.js Euler order YXZ, z = 0. Same transform as `group.rotation`. */
-export function posePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3 {
+/** three.js Euler order YXZ, then a screen roll around Z. `roll` 0 matches `group.rotation` alone. */
+export function posePoint(pose: { yaw: number; pitch: number; roll?: number }, p: Vec3): Vec3 {
   const a = Math.cos(pose.pitch);
   const b = Math.sin(pose.pitch);
   const c = Math.cos(pose.yaw);
   const d = Math.sin(pose.yaw);
-  return {
+  const spun = {
     x: c * p.x + d * b * p.y + a * d * p.z,
     y: a * p.y - b * p.z,
     z: -d * p.x + c * b * p.y + a * c * p.z,
   };
+  const roll = pose.roll ?? 0;
+  if (roll === 0) return spun;
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  return { x: cr * spun.x - sr * spun.y, y: sr * spun.x + cr * spun.y, z: spun.z };
 }
 
 /** Inverse of `posePoint`. World down becomes the gravity the cavity feels when the ring tilts. */
-export function unposePoint(pose: { yaw: number; pitch: number }, p: Vec3): Vec3 {
+export function unposePoint(pose: { yaw: number; pitch: number; roll?: number }, p: Vec3): Vec3 {
+  const roll = pose.roll ?? 0;
+  let x = p.x;
+  let y = p.y;
+  const z = p.z;
+  if (roll !== 0) {
+    const cr = Math.cos(roll);
+    const sr = Math.sin(roll);
+    x = cr * p.x + sr * p.y;
+    y = -sr * p.x + cr * p.y;
+  }
   const a = Math.cos(pose.pitch);
   const b = Math.sin(pose.pitch);
   const c = Math.cos(pose.yaw);
   const d = Math.sin(pose.yaw);
   return {
-    x: c * p.x - d * p.z,
-    y: d * b * p.x + a * p.y + c * b * p.z,
-    z: a * d * p.x - b * p.y + a * c * p.z,
+    x: c * x - d * z,
+    y: d * b * x + a * y + c * b * z,
+    z: a * d * x - b * y + a * c * z,
   };
 }
 

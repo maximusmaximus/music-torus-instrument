@@ -7,6 +7,7 @@ import {
   followScreen,
   hoverPoint,
   posePoint,
+  unposePoint,
   resolveShelf,
   resolveSurface,
   screenAngular,
@@ -16,7 +17,10 @@ import {
   coastPose,
   blendSpin,
   gyroToPose,
+  levelOffset,
+  LEVEL_TOWARD,
   composePose,
+  scaleSpin,
   SPIN_CAP,
   trackPoint,
   tumble,
@@ -132,6 +136,20 @@ describe("drive", () => {
     assert.ok(Math.abs(got.z - 0.463) < 0.002, `z ${got.z}`);
   });
 
+  it("drops the right side when the glass rolls against a clockwise twist", () => {
+    const roll = -0.5;
+    const right = posePoint({ yaw: 0, pitch: 0, roll }, { x: 1, y: 0, z: 0 });
+    const left = posePoint({ yaw: 0, pitch: 0, roll }, { x: -1, y: 0, z: 0 });
+    assert.ok(right.y < -0.4);
+    assert.ok(left.y > 0.4);
+    const p = { x: 0.3, y: -0.5, z: 1.2 };
+    const posed = { yaw: 0.4, pitch: -0.3, roll };
+    const back = unposePoint(posed, posePoint(posed, p));
+    assert.ok(Math.abs(back.x - p.x) < 1e-9);
+    assert.ok(Math.abs(back.y - p.y) < 1e-9);
+    assert.ok(Math.abs(back.z - p.z) < 1e-9);
+  });
+
   it("keeps two placed shapes from sharing the same point", () => {
     const bodies: ProbeBody[] = [
       { u: FRONT, v: 0, vu: 0, vv: 0 },
@@ -224,6 +242,16 @@ describe("torus pose", () => {
     assert.ok(Math.abs(pose.vy - 2) < 1e-6);
   });
 
+  it("changes the spin by one percent", () => {
+    const faster = scaleSpin(2, 0, 1.01);
+    assert.ok(Math.abs(faster.vy - 2.02) < 1e-9);
+    const slower = scaleSpin(2, 0, 0.99);
+    assert.ok(Math.abs(slower.vy - 1.98) < 1e-9);
+    const started = scaleSpin(0, 0, 1.01);
+    assert.ok(started.vy < 0);
+    assert.equal(scaleSpin(0, 0, 0.99).vy, 0);
+  });
+
   it("turns the glass with the phone, in landscape and portrait", () => {
     const portrait = gyroToPose(20, 0, { b: 0, g: 0 }, 0);
     assert.ok(portrait.pitch > 0.3, "top of the screen toward you pitches down");
@@ -235,5 +263,24 @@ describe("torus pose", () => {
     const both = composePose({ yaw: 2.8, pitch: 0.4 }, { yaw: 0.5, pitch: -0.2 });
     assert.ok(Math.abs(both.yaw) <= Math.PI);
     assert.ok(both.pitch > 0.15 && both.pitch < 0.25);
+  });
+
+  it("calls a level hold level, upright or sideways", () => {
+    const upright = levelOffset(LEVEL_TOWARD, 0, 0);
+    assert.ok(Math.abs(upright.yaw) < 1e-6);
+    assert.ok(Math.abs(upright.pitch) < 1e-6);
+    const sideways = levelOffset(0, -LEVEL_TOWARD, 90);
+    assert.ok(Math.abs(sideways.yaw) < 1e-6, `landscape yaw ${sideways.yaw}`);
+    assert.ok(Math.abs(sideways.pitch) < 1e-6, `landscape pitch ${sideways.pitch}`);
+    const other = levelOffset(0, LEVEL_TOWARD, 270);
+    assert.ok(Math.abs(other.yaw) < 1e-6);
+    assert.ok(Math.abs(other.pitch) < 1e-6);
+    const tipped = levelOffset(LEVEL_TOWARD + 30, 0, 0);
+    assert.ok(tipped.pitch > 0.45);
+    const rolled = levelOffset(LEVEL_TOWARD, 25, 0);
+    assert.ok(rolled.yaw < -0.3);
+    const landRoll = levelOffset(25, -LEVEL_TOWARD, 90);
+    assert.ok(landRoll.yaw < -0.3);
+    assert.ok(Math.abs(landRoll.pitch) < 0.05);
   });
 });

@@ -27,7 +27,7 @@ const PARTIALS: Record<InstrumentId, number[]> = {
 };
 
 /** Wait this long before a new triangle replaces the note, so an edge does not click. */
-const NOTE_HOLD = 0.06;
+const NOTE_HOLD = 0.09;
 
 /**
  * Spatial voices at the highest rate the browser will grant.
@@ -57,19 +57,24 @@ export class SpatialEngine {
 
       const master = ctx.createGain();
       master.gain.value = this.masterLevel();
+      const dc = ctx.createBiquadFilter();
+      dc.type = "highpass";
+      dc.frequency.value = 28;
+      dc.Q.value = 0.7;
       const glue = ctx.createDynamicsCompressor();
-      glue.threshold.value = -18;
-      glue.knee.value = 12;
-      glue.ratio.value = 3;
-      glue.attack.value = 0.012;
-      glue.release.value = 0.22;
+      glue.threshold.value = -24;
+      glue.knee.value = 18;
+      glue.ratio.value = 2;
+      glue.attack.value = 0.02;
+      glue.release.value = 0.28;
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -2;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 20;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.1;
-      master.connect(glue);
+      limiter.threshold.value = -10;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.2;
+      master.connect(dc);
+      dc.connect(glue);
       glue.connect(limiter);
       limiter.connect(ctx.destination);
       this.master = master;
@@ -95,7 +100,7 @@ export class SpatialEngine {
   }
 
   private masterLevel(): number {
-    return this.silenced || this.muted ? 0 : 0.72;
+    return this.silenced || this.muted ? 0 : 0.48;
   }
 
   private rampMaster(seconds: number): void {
@@ -185,10 +190,10 @@ export class SpatialEngine {
     this.rampMaster(0.07);
   }
 
-  setMuted(muted: boolean): void {
+  setMuted(muted: boolean, seconds = 0.22): void {
     if (muted === this.muted) return;
     this.muted = muted;
-    this.rampMaster(0.2);
+    this.rampMaster(seconds);
   }
 
   private stopLayer(layer: Layer | null, when: number): void {
@@ -197,11 +202,11 @@ export class SpatialEngine {
     if (ctx) {
       layer.bus.gain.cancelScheduledValues(when);
       layer.bus.gain.setValueAtTime(layer.bus.gain.value, when);
-      layer.bus.gain.setTargetAtTime(0, when, 0.05);
+      layer.bus.gain.setTargetAtTime(0, when, 0.09);
     }
     for (const osc of layer.oscs) {
       try {
-        osc.stop(when + 0.3);
+        osc.stop(when + 0.45);
       } catch {
         /* already stopped */
       }
@@ -219,7 +224,7 @@ export class SpatialEngine {
       } catch {
         /* already gone */
       }
-    }, 400);
+    }, 560);
   }
 
   private stopOscs(voice: Voice, when: number): void {
@@ -236,25 +241,42 @@ export class SpatialEngine {
     const bus = ctx.createGain();
     bus.gain.value = 0;
     const share = 1 / Math.sqrt(midis.length);
-    const detunes = this.hd ? [0, instrument === "air" || instrument === "string" ? 3 : 5] : [0];
-    const lead = instrument === "bell" ? 0.16 : instrument === "mallet" ? 0.18 : 0.14;
+    const lead = instrument === "bell" ? 0.11 : instrument === "mallet" ? 0.12 : 0.1;
     const oscs: OscillatorNode[] = [];
     const now = ctx.currentTime;
     for (const midi of midis) {
       const hz = midiToHz(midi);
-      for (const cents of detunes) {
-        const osc = ctx.createOscillator();
-        const partial = ctx.createGain();
-        osc.setPeriodicWave(wave);
-        osc.frequency.setValueAtTime(hz * 2 ** (cents / 1200), now);
-        partial.gain.setValueAtTime((cents === 0 ? lead : lead * 0.28) * share, now);
-        osc.connect(partial);
-        partial.connect(bus);
-        osc.start(now);
-        oscs.push(osc);
-      }
+      const osc = ctx.createOscillator();
+      const partial = ctx.createGain();
+      osc.setPeriodicWave(wave);
+      osc.frequency.setValueAtTime(hz, now);
+      partial.gain.setValueAtTime(lead * share, now);
+      osc.connect(partial);
+      partial.connect(bus);
+      osc.start(now);
+      oscs.push(osc);
     }
     return { bus, oscs };
+  }
+
+  /** Slide an existing tone to the new pitch. Rebuilding oscillators is what clicks. */
+  private retune(voice: Voice, midis: number[], instrument: InstrumentId, now: number): boolean {
+    const layer = voice.layer;
+    if (!layer || voice.instrument !== instrument || layer.oscs.length !== midis.length) return false;
+    midis.forEach((midi, i) => {
+      const osc = layer.oscs[i];
+      if (!osc) return;
+      const hz = Math.max(20, midiToHz(midi));
+      const freq = osc.frequency;
+      const current = Math.max(20, freq.value || hz);
+      freq.cancelScheduledValues(now);
+      freq.setValueAtTime(current, now);
+      if (Math.abs(current - hz) > 0.5) freq.exponentialRampToValueAtTime(hz, now + 0.045);
+    });
+    voice.chord = midis.join(",");
+    voice.holdKey = voice.chord;
+    voice.holdAt = now;
+    return true;
   }
 
   /** Bring the new chord in under the old one, then let the old one fade. No hard mute. */
@@ -295,13 +317,17 @@ export class SpatialEngine {
       const instrument = instruments[i] ?? voice.instrument;
       const pos = positions[i];
       if (pos && voice.panner.positionX) {
-        const nowP = this.ctx.currentTime;
-        voice.panner.positionX.setTargetAtTime(pos.x, nowP, 0.03);
-        voice.panner.positionY.setTargetAtTime(pos.y, nowP, 0.03);
-        voice.panner.positionZ.setTargetAtTime(pos.z, nowP, 0.03);
+        const pull = 0.35;
+        const px = voice.panner.positionX;
+        const py = voice.panner.positionY;
+        const pz = voice.panner.positionZ;
+        if (Number.isFinite(pos.x)) px.value += (pos.x - px.value) * pull;
+        if (Number.isFinite(pos.y)) py.value += (pos.y - py.value) * pull;
+        if (Number.isFinite(pos.z)) pz.value += (pos.z - pz.value) * pull;
         const dist = Math.hypot(pos.x, pos.y - 1.35, pos.z - 8.2);
         const open = Math.max(1400, bright * Math.min(1, 6.5 / Math.max(1.4, dist)));
-        voice.filter.frequency.setTargetAtTime(open, nowP, 0.05);
+        const freq = voice.filter.frequency;
+        freq.value += (open - freq.value) * 0.25;
       }
       const gain = voice.gain.gain;
       if (notes.length === 0) {
@@ -316,7 +342,7 @@ export class SpatialEngine {
         continue;
       }
       const level = this.volumes[i] ?? 0.8;
-      const target = 0.2 * level;
+      const target = 0.12 * level;
       const changed = voice.chord !== key || voice.instrument !== instrument;
       if (changed) {
         if (voice.holdKey !== key) {
@@ -324,7 +350,7 @@ export class SpatialEngine {
           voice.holdAt = now;
         }
         const ready = voice.chord === "" || now - voice.holdAt >= NOTE_HOLD;
-        if (ready) this.swapChord(voice, notes, instrument, now);
+        if (ready && !this.retune(voice, notes, instrument, now)) this.swapChord(voice, notes, instrument, now);
       } else {
         voice.holdKey = key;
       }

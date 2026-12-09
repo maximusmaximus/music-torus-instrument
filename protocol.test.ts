@@ -14,6 +14,7 @@ const sample: WireState = {
   vy: 0.4,
   vp: -0.2,
   lift: 0.3,
+  roll: -0.4,
   muted: false,
   probes: [
     {
@@ -83,6 +84,7 @@ describe("wire state", () => {
     assert.equal(back?.vy, 0);
     assert.equal(back?.vp, 0);
     assert.equal(back?.lift, 0);
+    assert.equal(back?.roll, 0);
     assert.equal(back?.muted, false);
     assert.equal(back?.probes[0]?.instrument, "glass");
     assert.equal(back?.probes[0]?.x, null);
@@ -105,9 +107,11 @@ describe("wire state", () => {
     assert.equal(lifted?.lift, LIFT_CAP);
     const dropped = decodeState({ ...sample, lift: -0.4 });
     assert.equal(dropped?.lift, -0.4);
-    const wrapped = decodeState({ ...sample, yaw: 4, pitch: -4 });
+    const wrapped = decodeState({ ...sample, yaw: 4, pitch: -4, roll: 4 });
     assert.ok(wrapped);
     assert.ok(Math.abs(wrapped.yaw) <= Math.PI);
     assert.ok(Math.abs(wrapped.yaw - 2.8) > 0.5);
+    assert.ok(Math.abs(wrapped.roll) <= Math.PI);
+    assert.ok(Math.abs(wrapped.roll - (4 - Math.PI * 2)) < 1e-9);
   });
 });

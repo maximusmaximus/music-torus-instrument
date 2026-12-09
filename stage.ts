@@ -19,6 +19,41 @@ export function orientationMode(width: number, height: number): "portrait" | "la
   return height >= width ? "portrait" : "landscape";
 }
 
+/**
+ * Angle of the screen the person is looking at.
+ * Trust the browser when it matches the window. If the phone is sideways
+ * but the browser still says portrait (or the reverse), follow the window
+ * so the gyro still levels.
+ */
+export function heldAngle(reported: number | null | undefined, width: number, height: number): number {
+  const wide = width > height;
+  const angle =
+    typeof reported === "number" && Number.isFinite(reported)
+      ? ((Math.round(reported) % 360) + 360) % 360
+      : wide
+        ? 90
+        : 0;
+  const portraitAngle = angle === 0 || angle === 180;
+  if (wide && portraitAngle) return 90;
+  if (!wide && !portraitAngle) return 0;
+  return angle;
+}
+
+export type DockSide = "split" | "top" | "bottom";
+
+/**
+ * Where the controls sit.
+ * A tall screen has room above and below the glass, so the bars split.
+ * A short screen keeps one bar, on the edge the system chrome is not eating.
+ */
+export function dockSide(width: number, height: number, topInset = 0, bottomInset = 0): DockSide {
+  const tall = height > 700 && height > width * 0.72;
+  if (tall) return "split";
+  if (bottomInset > topInset + 6) return "top";
+  if (topInset > bottomInset + 6) return "bottom";
+  return height < width ? "bottom" : "top";
+}
+
 export function fullscreenActive(doc: {
   fullscreenElement?: Element | null;
   webkitFullscreenElement?: Element | null;

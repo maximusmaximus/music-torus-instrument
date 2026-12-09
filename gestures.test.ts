@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { HandRig, liftFromDrag, pinchZoom } from "./gestures.ts";
+import { HandRig, liftFromDrag, pinchZoom, rollFromTwist } from "./gestures.ts";
 
 describe("two fingers", () => {
   it("raises the torus when the fingers move up and lowers it when they move down", () => {
@@ -24,6 +24,23 @@ describe("two fingers", () => {
     assert.ok(first.dy + second.dy > 40);
     assert.ok(Math.abs(first.zoom) < 0.08);
     assert.ok(Math.abs(second.zoom) < 0.08);
+    assert.ok(Math.abs(first.twist + second.twist) < 0.05);
+  });
+
+  it("twists clockwise when the right finger goes down and the left goes up", () => {
+    const hand = new HandRig();
+    hand.down(1, 200, 300);
+    hand.down(2, 400, 300);
+    const left = hand.move(1, 200, 220);
+    const right = hand.move(2, 400, 380);
+    assert.equal(left.kind, "two");
+    assert.equal(right.kind, "two");
+    if (left.kind !== "two" || right.kind !== "two") return;
+    assert.ok(left.twist > 0);
+    assert.ok(right.twist > 0);
+    assert.ok(left.twist + right.twist > 0.4);
+    assert.ok(rollFromTwist(0, 0.5) < 0);
+    assert.ok(rollFromTwist(0, left.twist + right.twist) < -0.4);
   });
 
   it("zooms when the fingers spread and turns when they also slide", () => {

@@ -8,7 +8,6 @@ import {
   tubeDistance,
   unposePoint,
   type Drive,
-  type TorusPose,
   type Vec3,
 } from "./motion.ts";
 import { gridFromDetail, triangleCorners, type TriGrid } from "./theory.ts";
@@ -21,6 +20,7 @@ type Actor = {
   scale: number;
   live: boolean;
   held: boolean;
+  parked: Vec3 | null;
 };
 
 /**
@@ -35,7 +35,7 @@ export class CavityWorld {
   private actors: Actor[] = [];
   private grab: Vec3 | null = null;
   private grabIndex = -1;
-  private pose: TorusPose = { yaw: 0, pitch: 0, vy: 0, vp: 0 };
+  private pose: { yaw: number; pitch: number; roll?: number } = { yaw: 0, pitch: 0 };
   private shell: RAPIER.RigidBody;
   private glass: RAPIER.Collider | null = null;
   private glassDetail = -1;
@@ -70,7 +70,7 @@ export class CavityWorld {
   }
 
   /** World-down, expressed in the torus frame, so tilting the ring rolls the shapes. */
-  setPose(pose: TorusPose): void {
+  setPose(pose: { yaw: number; pitch: number; roll?: number }): void {
     this.pose = pose;
     const g = unposePoint(pose, { x: 0, y: -9.2, z: 0 });
     this.world.gravity = g;
@@ -84,6 +84,18 @@ export class CavityWorld {
   release(): void {
     this.grabIndex = -1;
     this.grab = null;
+  }
+
+  /** Leave a shape where the hand put it, so that note keeps playing. */
+  pin(index: number, local: Vec3): void {
+    const actor = this.actors[index];
+    if (!actor) return;
+    actor.parked = { x: local.x, y: local.y, z: local.z };
+  }
+
+  unpin(index: number): void {
+    const actor = this.actors[index];
+    if (actor) actor.parked = null;
   }
 
   forget(index: number): void {
@@ -136,11 +148,14 @@ export class CavityWorld {
       const spec = specs[i];
       if (!actor || !spec) continue;
       const grabbing = held === i && this.grab !== null && this.grabIndex === i;
-      const live = spec.on && !grabbing;
+      const pinned = !grabbing && actor.parked;
       if (grabbing && this.grab) {
         this.mode(actor, false, true);
         actor.body.setNextKinematicTranslation(this.grab);
-      } else if (!live) {
+      } else if (pinned && actor.parked) {
+        this.mode(actor, false, true);
+        actor.body.setNextKinematicTranslation(actor.parked);
+      } else if (!spec.on) {
         this.mode(actor, false, false);
         actor.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         actor.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -196,7 +211,7 @@ export class CavityWorld {
     collider.setFriction(0.45);
     collider.setRestitution(0.28);
     collider.setDensity(1.1);
-    return { body, collider, shape: spec.shape, scale: spec.scale, live, held: false };
+    return { body, collider, shape: spec.shape, scale: spec.scale, live, held: false, parked: null };
   }
 }
 

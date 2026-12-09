@@ -44,6 +44,8 @@ export type WireState = {
   vp: number;
   /** Vertical slide from a two-finger drag. Up is positive. */
   lift: number;
+  /** Screen roll. A clockwise finger twist is negative, so the right side drops. */
+  roll: number;
   /** The paired phone asked the sounding device to go quiet. */
   muted: boolean;
   probes: WireProbe[];
@@ -80,6 +82,7 @@ export function decodeState(raw: unknown): WireState | null {
     vy?: unknown;
     vp?: unknown;
     lift?: unknown;
+    roll?: unknown;
     detail?: unknown;
     muted?: unknown;
     probes?: unknown;
@@ -118,6 +121,7 @@ export function decodeState(raw: unknown): WireState | null {
     vy: Math.min(SPIN_CAP, Math.max(-SPIN_CAP, num(rec.vy, 0))),
     vp: Math.min(SPIN_CAP, Math.max(-SPIN_CAP, num(rec.vp, 0))),
     lift: Math.min(LIFT_CAP, Math.max(-LIFT_CAP, num(rec.lift, 0))),
+    roll: wrapPi(num(rec.roll, 0)),
     muted: rec.muted === true,
     probes,
   };

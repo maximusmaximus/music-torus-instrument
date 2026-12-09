@@ -62,10 +62,10 @@ export function clampMerge(n: number): MergeCount {
 
 export type TriGrid = { u: number; v: number };
 
-/** Slider detail 4–18. Major steps stay about three times the tube so the shares stay near equilateral. */
+/** Slider detail 4–36. The top is twice the old ceiling, so the ring can be split twice as fine. */
 export function clampDetail(n: number): number {
   if (!Number.isFinite(n)) return 8;
-  return Math.min(18, Math.max(4, Math.round(n)));
+  return Math.min(36, Math.max(4, Math.round(n)));
 }
 
 export function gridFromDetail(detail: number): TriGrid {

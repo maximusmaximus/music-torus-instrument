@@ -16,6 +16,7 @@ import {
   triangleAt,
   triangleCount,
   trianglePitch,
+  clampDetail,
   TRI_U,
   TAU,
 } from "./theory.ts";
@@ -103,6 +104,9 @@ describe("triangle merge", () => {
     assert.equal(triangleCount(4), 96);
     assert.equal(triangleCount(8), 384);
     assert.ok(triangleCount(18) > triangleCount(8));
+    assert.equal(triangleCount(36), 36 * 108 * 2);
+    assert.equal(clampDetail(80), 36);
+    assert.equal(clampDetail(18), 18);
   });
 });
 
