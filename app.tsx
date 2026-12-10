@@ -35,6 +35,7 @@ import {
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
+  resolveRtcUrl,
   selectDriverSeat,
   type PairRole,
   type RoomPeer,
@@ -213,6 +214,14 @@ function DropFreeIcon() {
       <path d="M12 4v12" />
       <path d="m7.5 11.5 4.5 4.5 4.5-4.5" />
       <path d="M6 20h12" />
+    </svg>
+  );
+}
+
+function GitHubIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className="ui-ico" aria-hidden="true">
+      <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.54 2.87 8.39 6.84 9.75.5.1.68-.22.68-.49 0-.24-.01-.88-.01-1.73-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.28 2.75 1.05a9.35 9.35 0 0 1 5 0c1.91-1.33 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.6.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z" />
     </svg>
   );
 }
@@ -1153,6 +1162,10 @@ export function InstrumentApp() {
       setCodeOpen(false);
     };
 
+    const rtcBase = resolveRtcUrl(
+      (import.meta as ImportMeta & { env?: { VITE_RTC_URL?: string } }).env?.VITE_RTC_URL,
+    );
+
     const probeSignaling = async (roomCode: string, peerId: string, name: PairRole, seq: number) => {
       if (disposed || seq !== connectSeq || signalingOk) return;
       let status: number | null = null;
@@ -1163,7 +1176,7 @@ export function InstrumentApp() {
           name,
           since: "0",
         });
-        const res = await fetch(`/api/rtc?${params}`, { cache: "no-store" });
+        const res = await fetch(`${rtcBase}?${params}`, { cache: "no-store" });
         status = res.status;
       } catch {
         status = null;
@@ -3220,6 +3233,34 @@ export function InstrumentApp() {
                 <Xero name="cross-mark" />
               </button>
             </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <a
+                data-testid="info-github-link"
+                href="https://github.com/maximusmaximus/music-torus-instrument"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-gold/70 bg-gold/10 px-3.5 text-xs font-semibold tracking-[0.06em] text-gold uppercase transition hover:bg-gold hover:text-ink"
+              >
+                <GitHubIcon />
+                <span>GitHub repo</span>
+              </a>
+              <a
+                href="https://github.com/maximusmaximus/music-torus-instrument#readme"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone uppercase transition hover:border-gold/70 hover:text-gold"
+              >
+                README &amp; Guide
+              </a>
+              <a
+                href="https://github.com/maximusmaximus/music-torus-instrument/issues"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone-dim uppercase transition hover:border-gold/70 hover:text-gold"
+              >
+                Issues
+              </a>
+            </div>
             <div className="mt-5 space-y-5 text-sm leading-relaxed text-bone-dim">
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Start</h2>
@@ -3257,16 +3298,40 @@ export function InstrumentApp() {
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Credits</h2>
                 <p className="mt-1">
-                  Musical tiling from Áureo Puerta Carreño’s{" "}
-                  <a className="text-gold underline" href="https://doi.org/10.5281/zenodo.24096984">
+                  Open source on{" "}
+                  <a
+                    className="text-gold underline"
+                    href="https://github.com/maximusmaximus/music-torus-instrument"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    GitHub
+                  </a>
+                  . Musical tiling from Áureo Puerta Carreño’s{" "}
+                  <a
+                    className="text-gold underline"
+                    href="https://doi.org/10.5281/zenodo.24096984"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     preprint
                   </a>
                   . Physics by{" "}
-                  <a className="text-gold underline" href="https://github.com/dimforge/rapier">
+                  <a
+                    className="text-gold underline"
+                    href="https://github.com/dimforge/rapier"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     Rapier
                   </a>
                   . Icons by{" "}
-                  <a className="text-gold underline" href="https://github.com/maximusmaximus/xeroemoji">
+                  <a
+                    className="text-gold underline"
+                    href="https://github.com/maximusmaximus/xeroemoji"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
                     Xero Emoji
                   </a>
                   .
@@ -3319,32 +3384,59 @@ export function InstrumentApp() {
 
             <ul className="mt-6 flex flex-wrap gap-x-4 gap-y-2 text-sm">
               <li>
-                <a className="text-gold underline" href="https://doi.org/10.5281/zenodo.24096984">
-                  The paper
-                </a>
-              </li>
-              <li>
-                <a className="text-gold underline" href="https://thesecretpatternofmusic.com">
-                  thesecretpatternofmusic.com
-                </a>
-              </li>
-              <li>
-                <a className="text-gold underline" href="https://github.com/maximusmaximus/secret-pattern-music">
-                  Pattern code
+                <a
+                  className="font-medium text-gold underline"
+                  href="https://github.com/maximusmaximus/music-torus-instrument"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  GitHub repository
                 </a>
               </li>
               <li>
                 <a
                   className="text-gold underline"
-                  href="https://github.com/maximusmaximus/music-torus-instrument"
+                  href="https://github.com/maximusmaximus/music-torus-instrument/releases"
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  Instrument code
+                  Releases
+                </a>
+              </li>
+              <li>
+                <a
+                  className="text-gold underline"
+                  href="https://github.com/maximusmaximus/secret-pattern-music"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Pattern repo
+                </a>
+              </li>
+              <li>
+                <a
+                  className="text-gold underline"
+                  href="https://doi.org/10.5281/zenodo.24096984"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Research paper
+                </a>
+              </li>
+              <li>
+                <a
+                  className="text-gold underline"
+                  href="https://thesecretpatternofmusic.com"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  thesecretpatternofmusic.com
                 </a>
               </li>
             </ul>
             <p className="mt-6 font-display text-lg text-bone">
               Made in SF with ❤️ by{" "}
-              <a className="text-gold" href="https://maxi.grok.me">
+              <a className="text-gold underline" href="https://maxi.grok.me" target="_blank" rel="noreferrer">
                 maxi.grok.me
               </a>
             </p>

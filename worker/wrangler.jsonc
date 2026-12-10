@@ -1,0 +1,30 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/schema.json",
+  "name": "music-torus-rtc",
+  "main": "./index.ts",
+  "compatibility_date": "2026-12-10",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "RTC_ROOM",
+        "class_name": "RtcRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-rtc-sqlite",
+      "new_sqlite_classes": ["RtcRoom"]
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.2,
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

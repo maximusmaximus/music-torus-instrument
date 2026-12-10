@@ -8,6 +8,16 @@ export type RoomPeer = {
   terminal?: boolean;
 };
 
+/** Default same-origin signaling route when VITE_RTC_URL is unset. */
+export const DEFAULT_RTC_URL = "/api/rtc";
+
+/** Resolve the signaling endpoint URL, trimming whitespace and trailing slashes. */
+export function resolveRtcUrl(configured?: string | null): string {
+  const trimmed = typeof configured === "string" ? configured.trim() : "";
+  if (!trimmed) return DEFAULT_RTC_URL;
+  return trimmed.replace(/\/+$/, "") || DEFAULT_RTC_URL;
+}
+
 /** How long recent wire traffic counts a peer as live when mobile Safari delays connectionState. */
 export const PEER_ACTIVITY_TTL_MS = 2600;
 

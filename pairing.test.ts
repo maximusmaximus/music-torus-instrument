@@ -5,6 +5,7 @@ import {
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
+  resolveRtcUrl,
   selectDriverSeat,
   SEAT_STALE_MS,
   type RoomPeer,
@@ -15,6 +16,15 @@ describe("pairing helpers", () => {
     assert.equal(normalizePairCode(" ab-9z! "), "AB9Z");
     assert.equal(normalizePairCode("q7"), "Q7");
     assert.equal(normalizePairCode("abcdef"), "ABCD");
+  });
+
+  it("resolves the signaling URL with a safe same-origin fallback", () => {
+    assert.equal(resolveRtcUrl(undefined), "/api/rtc");
+    assert.equal(resolveRtcUrl("  "), "/api/rtc");
+    assert.equal(
+      resolveRtcUrl("https://music-torus-rtc.example.workers.dev/api/rtc/"),
+      "https://music-torus-rtc.example.workers.dev/api/rtc",
+    );
   });
 
   it("classifies signaling endpoint status codes with actionable messages", () => {

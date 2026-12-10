@@ -61,4 +61,12 @@ curl -si -X POST -H "content-type: application/json" \
   "https://torus.grok.me/api/rtc"
 ```
 
+## GitHub Pages deployment & Cloudflare signaling Worker
+
+The GitHub Pages build (`https://maximusmaximus.github.io/music-torus-instrument/`) is deployed automatically by [`.github/workflows/pages.yml`](./.github/workflows/pages.yml) using `VITE_RTC_URL=https://music-torus-rtc.maxinfeld-artshow.workers.dev/api/rtc`, backed by the per-room SQLite Durable Object Worker in [`worker/index.ts`](./worker/index.ts) and [`worker/wrangler.jsonc`](./worker/wrangler.jsonc). Its CORS allowlist permits `https://maximusmaximus.github.io`, `https://torus.grok.me`, and `localhost` / `127.0.0.1`. Redeploy the Worker with:
+
+```bash
+npx wrangler deploy -c worker/wrangler.jsonc
+```
+
 Once `https://torus.grok.me/` serves the redeployed bundle in portrait mode, merge the waiting PR on `maximusmaximus/top-projects-showcase` so the showcase picks up the live mobile screenshot.
