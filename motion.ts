@@ -51,7 +51,7 @@ export function tumble(
   dy: number,
 ): { yaw: number; pitch: number } {
   return {
-    yaw: wrapPi(yaw - dx * TUMBLE),
+    yaw: wrapPi(yaw + dx * TUMBLE),
     pitch: wrapPi(pitch + dy * TUMBLE),
   };
 }
@@ -84,10 +84,21 @@ export function coastPose(pose: TorusPose, dt: number, locked: boolean): TorusPo
   };
 }
 
-/** Pointer travel over `dt` seconds, as spin to add. Right is −yaw, down is +pitch. */
+/** Pointer travel over `dt` seconds, as spin to add. Right is +yaw, down is +pitch. */
 export function flickVelocity(dx: number, dy: number, dt: number): { vy: number; vp: number } {
   const d = Math.min(0.12, Math.max(dt, 0.008));
-  return { vy: (-dx * TUMBLE) / d, vp: (dy * TUMBLE) / d };
+  return { vy: (dx * TUMBLE) / d, vp: (dy * TUMBLE) / d };
+}
+
+/** Rotate screen-space pointer travel (+x right, +y down) into the unrolled ring frame. */
+export function screenDragInRoll(dx: number, dy: number, roll: number): { dx: number; dy: number } {
+  if (roll === 0) return { dx, dy };
+  const c = Math.cos(roll);
+  const s = Math.sin(roll);
+  return {
+    dx: dx * c - dy * s,
+    dy: dx * s + dy * c,
+  };
 }
 
 /** A new flick adds to the spin already going. Holding still parks it. */
@@ -199,6 +210,108 @@ export function composePose(
   return {
     yaw: wrapPi(spin.yaw + tilt.yaw),
     pitch: wrapPi(spin.pitch + tilt.pitch),
+  };
+}
+
+function clampRange(n: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, n));
+}
+
+/**
+ * Continuous Earth gravity vector expressed in screen coordinates (+x right,
+ * +y up, +z toward the viewer), computed from W3C ZXY DeviceOrientation angles.
+ * Avoids Euler jump when holding a phone vertically in portrait and steering it sideways.
+ */
+export function deviceGravity(
+  beta: number,
+  gamma: number,
+  angle: number,
+  magnitude = 9.2,
+): Vec3 {
+  const b = (beta * Math.PI) / 180;
+  const g = (gamma * Math.PI) / 180;
+  const gx = Math.sin(g) * Math.cos(b);
+  const gy = -Math.sin(b);
+  const gz = -Math.cos(g) * Math.cos(b);
+  const a = ((Math.round(angle) % 360) + 360) % 360;
+  let sx = gx;
+  let sy = gy;
+  if (a === 90) {
+    sx = -gy;
+    sy = gx;
+  } else if (a === 270) {
+    sx = gy;
+    sy = -gx;
+  } else if (a === 180) {
+    sx = -gx;
+    sy = -gy;
+  }
+  const len = Math.hypot(sx, sy, gz) || 1;
+  return {
+    x: (sx / len) * magnitude,
+    y: (sy / len) * magnitude,
+    z: (gz / len) * magnitude,
+  };
+}
+
+export function normalizeVec3(v: Vec3, fallback: Vec3 = { x: 0, y: -1, z: 0 }): Vec3 {
+  const len = Math.hypot(v.x, v.y, v.z);
+  if (!Number.isFinite(len) || len < 1e-6) return { ...fallback };
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+/**
+ * Visual glass tilt offset relative to a neutral screen-space gravity direction.
+ * Dropping the right edge yields negative yaw and negative roll; tipping the
+ * top toward the viewer yields positive pitch.
+ */
+export function gravityToTiltOffset(
+  gravity: Vec3,
+  neutral: Vec3 = deviceGravity(LEVEL_TOWARD, 0, 0, 1),
+  opts: { yawGain?: number; pitchGain?: number; rollGain?: number; maxAngle?: number } = {},
+): { yaw: number; pitch: number; roll: number } {
+  const g = normalizeVec3(gravity);
+  const n = normalizeVec3(neutral);
+  const yawGain = opts.yawGain ?? 0.58;
+  const pitchGain = opts.pitchGain ?? 0.68;
+  const rollGain = opts.rollGain ?? 0.34;
+  const maxAngle = opts.maxAngle ?? 0.85;
+  const dRight = Math.asin(clampRange(g.x, -1, 1)) - Math.asin(clampRange(n.x, -1, 1));
+  const flatG = Math.atan2(g.z, Math.hypot(g.x, g.y));
+  const flatN = Math.atan2(n.z, Math.hypot(n.x, n.y));
+  const dToward = flatG - flatN;
+  return {
+    yaw: wrapPi(clampRange(-dRight * yawGain, -maxAngle, maxAngle)),
+    pitch: wrapPi(clampRange(dToward * pitchGain, -maxAngle, maxAngle)),
+    roll: wrapPi(clampRange(-dRight * rollGain, -maxAngle, maxAngle)),
+  };
+}
+
+/**
+ * Pick torus angles near the highest rim of the ring under the current pose,
+ * fanning outward by index so newly dropped shapes fall visibly down the glass.
+ */
+export function topSpawnUv(
+  pose: { yaw: number; pitch: number; roll?: number },
+  index: number,
+): { u: number; v: number } {
+  let bestU = Math.PI / 2;
+  let bestY = -Infinity;
+  const samples = 48;
+  for (let i = 0; i < samples; i++) {
+    const u = (i / samples) * TAU;
+    const y = posePoint(pose, { x: MAJOR_R * Math.cos(u), y: 0, z: MAJOR_R * Math.sin(u) }).y;
+    if (y > bestY) {
+      bestY = y;
+      bestU = u;
+    }
+  }
+  const slot = Math.max(0, Math.floor(index));
+  const step = Math.ceil(slot / 2);
+  const side = slot % 2 === 0 ? 1 : -1;
+  return {
+    u: wrap(bestU + side * step * 0.28),
+    v: Math.PI / 2,
   };
 }
 

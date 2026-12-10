@@ -16,12 +16,17 @@ import {
   stepPose,
   coastPose,
   blendSpin,
+  deviceGravity,
+  flickVelocity,
+  gravityToTiltOffset,
   gyroToPose,
   levelOffset,
   LEVEL_TOWARD,
   composePose,
   scaleSpin,
+  screenDragInRoll,
   SPIN_CAP,
+  topSpawnUv,
   trackPoint,
   tumble,
   TUMBLE,
@@ -335,5 +340,61 @@ describe("torus pose", () => {
     const landRoll = levelOffset(25, -LEVEL_TOWARD, 90);
     assert.ok(landRoll.yaw < -0.3);
     assert.ok(Math.abs(landRoll.pitch) < 0.05);
+  });
+
+  it("matches horizontal tumble and flick velocity to dragging the front face right", () => {
+    const dragged = tumble(0, 0, 100, 0);
+    assert.ok(dragged.yaw > 1.1, `drag right should increase yaw, got ${dragged.yaw}`);
+    const vel = flickVelocity(100, 0, 0.05);
+    assert.ok(vel.vy > 0, `flick right should carry positive vy, got ${vel.vy}`);
+    const front = torusPoint(FRONT, 0);
+    const moved = posePoint({ yaw: dragged.yaw * 0.2, pitch: 0 }, front);
+    assert.ok(moved.x > front.x + 0.3);
+  });
+
+  it("aligns screen-space thumb drag when the glass is rolled", () => {
+    const rightWhenCW = screenDragInRoll(10, 0, -Math.PI / 2);
+    assert.ok(Math.abs(rightWhenCW.dx) < 1e-9);
+    assert.ok(rightWhenCW.dy < -9.9);
+    const downWhenCW = screenDragInRoll(0, 10, -Math.PI / 2);
+    assert.ok(downWhenCW.dx > 9.9);
+    assert.ok(Math.abs(downWhenCW.dy) < 1e-9);
+  });
+
+  it("computes continuous screen-space gravity across vertical portrait and landscape tilts", () => {
+    const upright = deviceGravity(90, 0, 0, 9.2);
+    assert.ok(Math.abs(upright.x) < 1e-6);
+    assert.ok(upright.y < -9.19);
+    assert.ok(Math.abs(upright.z) < 1e-6);
+
+    // Steering a vertical portrait phone 45° clockwise (beta=45, gamma=90 in W3C ZXY)
+    const steeredRight = deviceGravity(45, 90, 0, 9.2);
+    assert.ok(steeredRight.x > 6.4, `expected right gravity, got ${steeredRight.x}`);
+    assert.ok(steeredRight.y < -6.4, `expected downward gravity, got ${steeredRight.y}`);
+    assert.ok(Math.abs(steeredRight.z) < 1e-5);
+
+    const flat = deviceGravity(0, 0, 0, 9.2);
+    assert.ok(flat.z < -9.19);
+
+    const landLevel = deviceGravity(0, -45, 90, 9.2);
+    assert.ok(Math.abs(landLevel.x) < 1e-5);
+    assert.ok(landLevel.y < -6.4);
+
+    const landDropRight = deviceGravity(30, -45, 90, 9.2);
+    assert.ok(landDropRight.x > 4.5, `landscape right drop should pull +x, got ${landDropRight.x}`);
+
+    const neutral = deviceGravity(LEVEL_TOWARD, 0, 0, 1);
+    const tiltRight = gravityToTiltOffset(deviceGravity(LEVEL_TOWARD, 30, 0, 1), neutral);
+    assert.ok(tiltRight.yaw < -0.1);
+    assert.ok(tiltRight.roll < -0.05);
+    const tiltForward = gravityToTiltOffset(deviceGravity(LEVEL_TOWARD + 30, 0, 0, 1), neutral);
+    assert.ok(tiltForward.pitch > 0.15);
+  });
+
+  it("spawns newly added shapes near the top rim of a vertical portrait torus", () => {
+    const vertical = { yaw: 0.28, pitch: Math.PI / 2, roll: 0 };
+    const uv = topSpawnUv(vertical, 0);
+    const world = posePoint(vertical, torusPoint(uv.u, 0));
+    assert.ok(world.y > 2.2, `expected spawn near top rim (+2.35), got y=${world.y}`);
   });
 });

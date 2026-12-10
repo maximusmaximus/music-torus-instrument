@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CavityWorld } from "./cavity.ts";
-import { cavityAnchor, posePoint, tubeDistance, unposePoint, type TorusPose } from "./motion.ts";
-import { MINOR_R } from "./motion.ts";
+import {
+  cavityAnchor,
+  deviceGravity,
+  MINOR_R,
+  posePoint,
+  topSpawnUv,
+  torusPoint,
+  tubeDistance,
+  unposePoint,
+  type TorusPose,
+} from "./motion.ts";
+import { homePoseForViewport } from "./stage.ts";
 import type { ProbeSpec } from "./types.ts";
 
 const pose: TorusPose = { yaw: 0.62, pitch: 0.92, vy: 0, vp: 0 };
@@ -49,6 +59,42 @@ describe("cavity", () => {
       assert.ok(tubeDistance(point) < MINOR_R - 0.02, `escaped ${tubeDistance(point)}`);
     }
     assert.ok(steps === 180);
+    world.dispose();
+  });
+
+  it("drops from the top rim of a vertical portrait torus and rolls sideways when phone tilts right", async () => {
+    const vertical = homePoseForViewport(390, 844);
+    const single: ProbeSpec[] = [{ shape: "sphere", scale: 1, on: true, volume: 0.8, instrument: "glass" }];
+    const world = await CavityWorld.create();
+    const spawn = topSpawnUv(vertical, 1);
+    const start = cavityAnchor(spawn.u, spawn.v, 0.17);
+    const startWorld = posePoint(vertical, start);
+    world.setPose(vertical, deviceGravity(90, 0, 0, 9.2));
+    world.sync(single, [start]);
+    for (let i = 0; i < 150; i++) {
+      world.step(1 / 60, single, null);
+    }
+    const bottomLocal = world.locals()[0]!;
+    const bottomWorld = posePoint(vertical, bottomLocal);
+    assert.ok(
+      bottomWorld.y < startWorld.y - 1.5,
+      `expected drop down vertical ring, from y=${startWorld.y.toFixed(2)} to ${bottomWorld.y.toFixed(2)}`,
+    );
+    assert.ok(tubeDistance(bottomLocal) < MINOR_R - 0.02);
+
+    // Now tilt the vertical portrait phone sharply to the right (right edge dropped 60°).
+    world.setPose(vertical, deviceGravity(30, 90, 0, 9.2));
+    for (let i = 0; i < 150; i++) {
+      world.step(1 / 60, single, null);
+    }
+    const tiltedLocal = world.locals()[0]!;
+    const tiltedWorld = posePoint(vertical, tiltedLocal);
+    assert.ok(
+      tiltedWorld.x > bottomWorld.x + 1.0,
+      `expected sphere to roll right under phone tilt, from x=${bottomWorld.x.toFixed(2)} to ${tiltedWorld.x.toFixed(2)}`,
+    );
+    assert.ok(tubeDistance(tiltedLocal) < MINOR_R - 0.02);
+    assert.ok(torusPoint(spawn.u, spawn.v).z < 0);
     world.dispose();
   });
 });

@@ -1,18 +1,20 @@
 # Music torus instrument
 
-The ring starts empty. A plus above a sphere, a prism, or a cube drops that shape inside the glass. The note follows it across the triangles. Drag stays on the shell. Let go on a triangle and the shape stays there, with the note name above it. Drag past the ring removes a shape. Up to nine shapes.
+The ring starts empty. Tap Sphere, Prism, or Cube in the bottom corner to drop a shape from the upper rim into the glass (up to nine shapes). The note follows each shape across the triangles. Drag a shape onto a triangle and release to pin it in place with its note label floating above it; tap a pinned shape (or tap **Drop**) to release it back to gravity. Drag past the ring, drag its chip off the row, tap **×**, or press Delete to remove a shape.
 
-Five voices: Glass, Mallet, Air, Bell, and String. Each voice has its own color, on the shape and on its button. Pick a voice, then a shape, or the other way around. Hold a shape or a voice, or scroll on it, and a slider sets that shape's volume. Mute quiets the screen that is playing. A paired phone stays silent and only the computer it joined makes sound.
+Five voices: Glass, Mallet, Air, Bell, and String. Each voice has its own color on the shape and on its button. Pick a voice before or after adding a shape. Adjust volume or size in the bottom strip, or press and hold a shape chip (or scroll on it) for a fine vertical slider. Mute quiets the active screen. A paired phone stays silent so only the paired host screen makes sound.
 
-The scroll wheel zooms. The ring can shrink until it is a quarter of the screen width. One finger turns the glass. Pull the near rim down and the ring rolls toward you. Pull the far inside down and it rolls away. A flick keeps spinning until it slows. Left and right arrows change that spin by one percent. The lock in the top corner holds the current rate. Two fingers up slide the ring up, two fingers down slide it down, a twist rolls it, and a pinch zooms. On a phone, the screen fills the window and the buttons stay put, upright or sideways. Tilt turns the glass and the paired screen follows.
+In portrait mode on mobile, the app works fully standalone out of the box—no pairing required. The torus starts standing vertical and automatically fits inside the screen width without clipping. Real 3D gravity from device orientation (`deviceGravity`, gimbal-continuous in portrait and landscape) rolls shapes toward whichever side of the phone tilts lower while smoothly tilting the glass, without overriding thumb drags, flick momentum, or spin lock. Use the **Tilt** pill to grant or toggle motion sensors (including iOS `requestPermission`), and the crosshair button on the left rail to recenter the pose, refit zoom, and recalibrate your holding angle.
 
-A paired phone is a pad of buttons in the middle of the screen. It does not draw the ring. Moving the phone moves the ring on the computer. If the link drops, the sound fades and the code comes back. Each computer has its own code, so more than one pair can play at once.
+Drag anywhere on the screen with one finger or thumb to tumble and flick the ring (touching the rim pulls that exact point; dragging past a grazing edge or on empty space rotates smoothly in screen direction, honoring current roll). Left and right arrows step spin speed by 1%, and the lock button holds the current spin. Two fingers pinch-zoom closely into the glass or back out to a quarter of the screen width, slide the ring vertically, and twist to roll. On-screen **+** / **−** buttons (tap or press-and-hold) and double-tap on the background also zoom cleanly one-handed.
 
-The triangle slider runs from 4 to 36.
+A computer opens with a four-character pairing code and QR link (touch devices can also host a code via the link dialog). Paired controllers switch to a touch pad and button deck with direct **Recenter** and **Play solo** controls. If the host’s `/api/rtc` signaling endpoint fails, times out, or WebRTC is blocked by a firewall, the UI reports the reason and lets you retry, switch codes, or stay in solo mode instead of stalling on “Connecting”.
 
-Physics is [Rapier](https://github.com/dimforge/rapier). The shell is a fixed cavity, and gravity follows the tilt of the ring.
+The triangle slider runs from 4 to 36 (`△4`–`△36`), and merge buttons `1` / `2` / `3` voice a single note, minor third, or minor triad.
 
-The playable screen is `app.tsx`, `view.ts`, and `styles.css`. Icons are [Xero Emoji](https://github.com/maximusmaximus/xeroemoji) by Max Infeld, CC BY 4.0. The tests cover the modules the screen uses.
+Physics is [Rapier](https://github.com/dimforge/rapier). The shell is a fixed trimesh cavity whose gravity vector tracks both ring pose and phone orientation.
+
+The playable screen is `app.tsx`, `view.ts`, `pairing.ts`, and `styles.css`. Icons are [Xero Emoji](https://github.com/maximusmaximus/xeroemoji) by Max Infeld, CC BY 4.0. The tests cover the modules the screen uses.
 
 ```bash
 npm install

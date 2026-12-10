@@ -96,7 +96,14 @@ export class SpatialEngine {
       }
       this.voices = [0, 1, 2].map(() => this.makeVoice(ctx, master));
     }
-    if (this.ctx.state === "suspended") await this.ctx.resume();
+    const state = this.ctx.state as string;
+    if (state === "suspended" || state === "interrupted") {
+      try {
+        await this.ctx.resume();
+      } catch {
+        /* wait for the next direct user gesture */
+      }
+    }
   }
 
   private masterLevel(): number {
@@ -112,8 +119,14 @@ export class SpatialEngine {
   }
 
   private openContext(): AudioContext | null {
-    const Ctor = window.AudioContext;
-    for (const rate of [96000, 48000]) {
+    const webkit = (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+    const Ctor = window.AudioContext ?? webkit;
+    if (!Ctor) return null;
+    const coarse =
+      typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+    const rates = coarse ? [48000] : [96000, 48000];
+    for (const rate of rates) {
       try {
         return new Ctor({ sampleRate: rate, latencyHint: "interactive" });
       } catch {

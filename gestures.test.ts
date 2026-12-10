@@ -77,4 +77,16 @@ describe("two fingers", () => {
     assert.equal(step.dy, 26);
     assert.equal(hand.up(1), "end-one");
   });
+
+  it("clears orphaned pointers on reset so subsequent single-thumb drags recover cleanly", () => {
+    const hand = new HandRig();
+    hand.down(1, 50, 50);
+    hand.down(2, 150, 50);
+    assert.equal(hand.count(), 2);
+    hand.reset();
+    assert.equal(hand.count(), 0);
+    assert.equal(hand.down(3, 80, 90), "one");
+    const step = hand.move(3, 100, 115);
+    assert.deepEqual(step, { kind: "one", dx: 20, dy: 25, x: 100, y: 115 });
+  });
 });
