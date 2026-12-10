@@ -14,12 +14,17 @@ The triangle slider runs from 4 to 36 (`△4`–`△36`), and merge buttons `1` 
 
 Physics is [Rapier](https://github.com/dimforge/rapier). The shell is a fixed trimesh cavity whose gravity vector tracks both ring pose and phone orientation.
 
-The playable screen is `app.tsx`, `view.ts`, `pairing.ts`, and `styles.css`. Icons are [Xero Emoji](https://github.com/maximusmaximus/xeroemoji) by Max Infeld, CC BY 4.0. The tests cover the modules the screen uses.
+The playable screen is `app.tsx`, `view.ts`, `pairing.ts`, and `styles.css`. Icons are [Xero Emoji](https://github.com/maximusmaximus/xeroemoji) by Max Infeld, CC BY 4.0. A standalone Vite runner (`index.html`, `main.tsx`, `vite.config.ts`, `multiplayer.ts`, and an in-memory `/api/rtc` relay in `rtc-dev.ts`) is included for direct local development and LAN testing without altering the hosted app's `@/lib/multiplayer` import.
 
 ```bash
 npm install
-node --experimental-strip-types --test *.test.ts
+npm run dev        # starts Vite on port 5173 (exposed to LAN) with local /api/rtc pairing
+npm test           # runs unit tests via node --experimental-strip-types
+npm run typecheck  # strict TypeScript check
+npm run build      # production bundle in dist/
 ```
+
+Hosted deployment sync instructions and the drop-in Postgres signaling handler (fixing `/api/rtc` HTTP 500 handling and adding `kind: "state"` relay support for `torus.grok.me`) are documented in [`HOST_SYNC.md`](./HOST_SYNC.md) alongside [`server/signaling.server.ts`](./server/signaling.server.ts).
 
 Pattern source: [secret-pattern-music](https://github.com/maximusmaximus/secret-pattern-music).
 Paper: [DOI 10.5281/zenodo.24096984](https://doi.org/10.5281/zenodo.24096984).

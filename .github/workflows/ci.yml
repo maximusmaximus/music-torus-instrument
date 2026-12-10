@@ -14,10 +14,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
       - name: install
         run: npm install
       - name: test
-        run: node --experimental-strip-types --test *.test.ts
+        run: npm test
+      - name: typecheck
+        run: npm run typecheck
+      - name: build
+        run: npm run build
 
   release:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -30,11 +35,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: install
-        run: npm install
-      - name: test
-        run: node --experimental-strip-types --test *.test.ts
-      - uses: softprops/action-gh-release@v2
+          cache: npm
+      - name: release
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           generate_release_notes: true

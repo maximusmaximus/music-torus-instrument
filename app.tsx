@@ -217,6 +217,98 @@ function DropFreeIcon() {
   );
 }
 
+function ChevronIcon({ dir }: { dir: "left" | "right" }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      {dir === "right" ? <path d="m7.5 4.5 5.5 5.5-5.5 5.5" /> : <path d="m12.5 4.5-5.5 5.5 5.5 5.5" />}
+    </svg>
+  );
+}
+
+function ScrollStrip({
+  watch,
+  moreLabel = "Scroll to more controls",
+  children,
+}: {
+  watch: string;
+  moreLabel?: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sync = () => {
+      const left = el.scrollLeft > 4;
+      const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+      setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+    };
+    sync();
+    const rafId = window.requestAnimationFrame(sync);
+    const observer = new ResizeObserver(sync);
+    observer.observe(el);
+    window.addEventListener("resize", sync);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [watch]);
+
+  const nudge = (dir: -1 | 1) => {
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(160, Math.round(el.clientWidth * 0.65)), behavior: "smooth" });
+  };
+
+  return (
+    <div
+      className={
+        "dock-strip-wrap" +
+        (edges.left ? " has-fade-left" : "") +
+        (edges.right ? " has-fade-right" : "")
+      }
+    >
+      <div
+        ref={ref}
+        className="dock-strip"
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          const left = el.scrollLeft > 4;
+          const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+          setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+        }}
+      >
+        {children}
+      </div>
+      {edges.left ? (
+        <button
+          type="button"
+          data-testid="strip-more-left"
+          aria-label="Scroll to previous controls"
+          onClick={() => nudge(-1)}
+          className="strip-cue is-left"
+        >
+          <ChevronIcon dir="left" />
+        </button>
+      ) : null}
+      {edges.right ? (
+        <button
+          type="button"
+          data-testid="strip-more-right"
+          aria-label={moreLabel}
+          onClick={() => nudge(1)}
+          className="strip-cue is-right"
+        >
+          <ChevronIcon dir="right" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 type NeonHue = "cyan" | "magenta" | "lime" | "amber" | "violet";
 
 function groupStyle(color: string): CSSProperties {
@@ -2775,9 +2867,18 @@ export function InstrumentApp() {
                 <Xero name="plus" />
               </button>
             </div>
-            {specs.length > 0 ? <div className="dock-strip">{renderShapeControls()}</div> : null}
+            {specs.length > 0 ? (
+              <ScrollStrip
+                watch={`${specs.length}:${pinnedFlags[slot] ? 1 : 0}:${orientation}`}
+                moreLabel="Scroll to volume and size controls"
+              >
+                {renderShapeControls()}
+              </ScrollStrip>
+            ) : null}
             <div className="dock-primary">
-              <div className="dock-strip">{renderGridControls()}</div>
+              <ScrollStrip watch={`${booted ? 1 : 0}:${orientation}`} moreLabel="Scroll to chord controls">
+                {renderGridControls()}
+              </ScrollStrip>
               <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
                 {renderAdds(false)}
               </div>
