@@ -3,6 +3,7 @@
  * hosted "@/lib/multiplayer" P2PRoom contract (including HTTP "state" relay
  * fallback while WebRTC data channels are negotiating or blocked).
  */
+import { resolveRtcUrl } from "./pairing.ts";
 import type { RtcSignalKind } from "./rtc-dev.ts";
 
 export interface PeerRow {
@@ -36,6 +37,8 @@ export interface P2PRoomOptions {
   room: string;
   selfId: string;
   name?: string;
+  /** Override signaling URL; defaults to VITE_RTC_URL or same-origin /api/rtc. */
+  endpoint?: string;
   iceServers?: RTCIceServer[];
   onConnected?: () => void;
   onPeersChanged?: (peers: PeerInfo[]) => void;
@@ -73,6 +76,7 @@ function defaultIceServers(): RTCIceServer[] {
 
 export class P2PRoom {
   private readonly opts: P2PRoomOptions;
+  private readonly endpoint: string;
   private readonly peers = new Map<string, PeerSlot>();
   private readonly signalQueues = new Map<string, Promise<void>>();
   private readonly relayLatest = new Map<string, unknown>();
@@ -87,6 +91,8 @@ export class P2PRoom {
 
   constructor(opts: P2PRoomOptions) {
     this.opts = opts;
+    const envUrl = (import.meta as ImportMeta & { env?: { VITE_RTC_URL?: string } }).env?.VITE_RTC_URL;
+    this.endpoint = resolveRtcUrl(opts.endpoint ?? envUrl);
   }
 
   async join(): Promise<void> {
@@ -110,7 +116,7 @@ export class P2PRoom {
     for (const slot of this.peers.values()) slot.pc.close();
     this.peers.clear();
     this.relayLatest.clear();
-    void fetch("/api/rtc", {
+    void fetch(this.endpoint, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ op: "leave", room: this.opts.room, peer: this.opts.selfId }),
@@ -174,7 +180,7 @@ export class P2PRoom {
       name: this.opts.name ?? "",
       since: String(this.cursor),
     });
-    const res = await fetch(`/api/rtc?${params}`, { cache: "no-store" });
+    const res = await fetch(`${this.endpoint}?${params}`, { cache: "no-store" });
     if (this.closed) return;
     if (!res.ok) throw new Error(`signaling poll failed: ${res.status}`);
     const body = (await res.json()) as RtcPollResponse;
@@ -461,7 +467,7 @@ export class P2PRoom {
   private async postJson(body: unknown): Promise<boolean> {
     if (this.closed) return false;
     try {
-      const res = await fetch("/api/rtc", {
+      const res = await fetch(this.endpoint, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),

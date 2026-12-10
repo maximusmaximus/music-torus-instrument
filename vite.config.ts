@@ -64,6 +64,7 @@ function localRtcPlugin(): Plugin {
 
 export default defineConfig({
   root: __dirname,
+  base: "./",
   plugins: [react(), tailwindcss(), localRtcPlugin()],
   resolve: {
     alias: {
