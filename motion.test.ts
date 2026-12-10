@@ -216,6 +216,59 @@ describe("torus pose", () => {
     assert.ok(up.pitch < -2, "pulling up turns the rim the other way");
   });
 
+  it("rolls the near rim toward you and the far inside away", () => {
+    const home = { yaw: 0.62, pitch: 0.92 };
+    const project = (local: { x: number; y: number; z: number }) => (yaw: number, pitch: number) => {
+      const w = posePoint({ yaw, pitch }, local);
+      const depth = 9 - w.z;
+      return { x: w.x / depth, y: w.y / depth };
+    };
+    let near = torusPoint(0, 0);
+    let far = torusPoint(0, Math.PI);
+    let crest = torusPoint(0, Math.PI / 2);
+    let nearZ = -Infinity;
+    let farZ = Infinity;
+    let crestY = -Infinity;
+    for (let i = 0; i < 36; i++) {
+      const u = (i / 36) * Math.PI * 2;
+      for (let j = 0; j < 24; j++) {
+        const v = (j / 24) * Math.PI * 2;
+        const p = torusPoint(u, v);
+        const w = posePoint(home, p);
+        if (Math.cos(v) > 0.85 && w.z > nearZ) {
+          nearZ = w.z;
+          near = p;
+        }
+        if (Math.cos(v) < -0.85 && w.z < farZ) {
+          farZ = w.z;
+          far = p;
+        }
+        if (w.y > crestY) {
+          crestY = w.y;
+          crest = p;
+        }
+      }
+    }
+    const near0 = project(near)(home.yaw, home.pitch);
+    let toward = { ...home };
+    for (let step = 0; step < 6; step++) {
+      const cur = project(near)(toward.yaw, toward.pitch);
+      toward = trackPoint(toward.yaw, toward.pitch, project(near), { x: cur.x, y: cur.y - 0.12 }, true);
+    }
+    const near1 = project(near)(toward.yaw, toward.pitch);
+    assert.ok(near1.y < near0.y - 0.04, "the outside facing you follows a downward pull");
+    const crest0 = posePoint(home, crest);
+    const crest1 = posePoint(toward, crest);
+    assert.ok(crest1.z > crest0.z, "pulling the near rim down rolls the top of the ring toward you");
+
+    const far0 = project(far)(home.yaw, home.pitch);
+    const away = trackPoint(home.yaw, home.pitch, project(far), { x: far0.x, y: far0.y - 0.35 }, true);
+    const far1 = project(far)(away.yaw, away.pitch);
+    assert.ok(far1.y < far0.y - 0.05, "the far inside follows a downward pull");
+    const facing = project(near)(away.yaw, away.pitch);
+    assert.ok(facing.y > near0.y + 0.1, "pulling the far inside down lifts the side facing you, up and away");
+  });
+
   it("keeps a spin going, then lets it slow unless it is locked", () => {
     let pose = { yaw: 0, pitch: 0, vy: 2, vp: 0 };
     pose = coastPose(pose, 1 / 60, false);

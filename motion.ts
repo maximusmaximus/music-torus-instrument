@@ -487,10 +487,12 @@ export function trackPoint(
   pitch: number,
   project: (yaw: number, pitch: number) => { x: number; y: number } | null,
   target: { x: number; y: number },
+  free = false,
 ): { yaw: number; pitch: number } {
   let y = yaw;
   let p = pitch;
-  for (let i = 0; i < 5; i++) {
+  const passes = free ? 8 : 5;
+  for (let i = 0; i < passes; i++) {
     const origin = project(y, p);
     if (!origin) break;
     const errx = target.x - origin.x;
@@ -507,17 +509,18 @@ export function trackPoint(
     const j11 = (byPitch.y - origin.y) / eps;
     const det = j00 * j11 - j01 * j10;
     if (Math.abs(det) < 1e-6) break;
-    let dy = (errx * j11 - erry * j01) / det;
-    let dp = (j00 * erry - j10 * errx) / det;
+    const dy = (errx * j11 - erry * j01) / det;
+    const dp = (j00 * erry - j10 * errx) / det;
     const step = Math.hypot(dy, dp);
     if (step < 1e-6) break;
-    let scale = Math.min(1, 0.22 / step);
+    const cap = free ? 0.55 : 0.22;
+    let scale = Math.min(1, cap / step);
     let bestY = y;
     let bestP = p;
     let bestErr = err;
     for (let attempt = 0; attempt < 5; attempt++) {
-      const nextY = Math.max(-YAW_LIMIT, Math.min(YAW_LIMIT, y + dy * scale));
-      const nextP = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, p + dp * scale));
+      const nextY = free ? wrapPi(y + dy * scale) : Math.max(-YAW_LIMIT, Math.min(YAW_LIMIT, y + dy * scale));
+      const nextP = free ? wrapPi(p + dp * scale) : Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, p + dp * scale));
       const landed = project(nextY, nextP);
       if (landed) {
         const nextErr = (target.x - landed.x) ** 2 + (target.y - landed.y) ** 2;

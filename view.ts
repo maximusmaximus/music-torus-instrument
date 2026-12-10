@@ -369,7 +369,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       if (this.labelPos.z > 1) return null;
       return { x: this.labelPos.x, y: this.labelPos.y };
     };
-    return trackPoint(this.group.rotation.y, this.group.rotation.x, project, target);
+    return trackPoint(this.group.rotation.y, this.group.rotation.x, project, target, true);
   }
   shelfAt(x: number, y: number): { x: number; y: number } | null {
     const rect = this.renderer.domElement.getBoundingClientRect();

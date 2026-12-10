@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { ChevronDown, Headphones, Info, Link2, Loader2, Lock, LockOpen, Minus, Plus, Volume2, VolumeX } from "lucide-react";
 import QRCode from "qrcode";
 import { SpatialEngine } from "./audio";
 import type { CavityWorld } from "./cavity";
@@ -16,6 +15,7 @@ import {
   levelOffset,
   pointToTorus,
   scaleSpin,
+  TUMBLE,
   tumble,
   wrap,
   wrapPi,
@@ -26,7 +26,7 @@ import {
   type Vec3,
 } from "./motion";
 import { decodeState, encodeState, specsFromWire, type WireState } from "./protocol";
-import { dockSide, fullscreenActive, heldAngle, isPhoneLayout, orientationMode, type DockSide } from "./stage";
+import { fullscreenActive, heldAngle, isPhoneLayout } from "./stage";
 import {
   clampDetail,
   clampMerge,
@@ -40,7 +40,6 @@ import {
 import {
   clampScale,
   clampVolume,
-  DEFAULT_SPECS,
   instrumentFor,
   isInstrument,
   isShape,
@@ -54,6 +53,7 @@ import {
   type ShapeId,
 } from "./types";
 import type { TorusView } from "./view";
+import { Xero } from "./xero";
 
 const MERGE_KEY = "torus-merge-v1";
 const DETAIL_KEY = "torus-detail-v2";
@@ -71,6 +71,7 @@ type TorusHandle = {
   setScale: (slot: number, scale: number) => void;
   addType: (shape: ShapeId) => void;
   addLike: (index: number) => void;
+  removeAt: (index: number) => void;
   setInstrument: (index: number, instrument: InstrumentId) => void;
   insert: () => void;
   lift: () => void;
@@ -99,26 +100,6 @@ function clamp01(n: number): number {
   return Math.min(1, Math.max(-1, n));
 }
 
-function loadSpecs(): ProbeSpec[] {
-  try {
-    const raw = localStorage.getItem(SPEC_KEY);
-    const parsed = raw ? (JSON.parse(raw) as ProbeSpec[]) : null;
-    if (!parsed || !Array.isArray(parsed) || parsed.length < 1) return [];
-    return parsed.slice(0, MAX_SHAPES).map((item, i) => {
-      const shape = isShape(item?.shape) ? item.shape : (DEFAULT_SPECS[i]?.shape ?? "sphere");
-      return {
-        shape,
-        scale: clampScale(item?.scale ?? 1),
-        on: item?.on === true,
-        volume: clampVolume(item?.volume ?? 0.8),
-        instrument: isInstrument(item?.instrument) ? item.instrument : instrumentFor(shape),
-      };
-    });
-  } catch {
-    return [];
-  }
-}
-
 function shapeName(shape: ShapeId | undefined): string {
   if (shape === "box") return "Cube";
   if (shape === "triangle") return "Prism";
@@ -141,40 +122,12 @@ function makeCode(): string {
 }
 
 function shapeGlyph(shape: ShapeId) {
-  const common = { fill: "none", stroke: "currentColor", strokeWidth: 1.6 };
-  switch (shape) {
-    case "sphere":
-      return <circle cx="12" cy="12" r="7" {...common} />;
-    case "box":
-      return <rect x="6" y="6" width="12" height="12" {...common} />;
-    case "triangle":
-      return <path d="M12 4 L20 19 H4 Z" {...common} />;
-  }
+  const name = shape === "box" ? "ice" : shape === "triangle" ? "red-triangle-pointed-up" : "crystal-ball";
+  return <Xero name={name} />;
 }
 
 function MergeMark({ count }: { count: MergeCount }) {
-  if (count === 1) {
-    return (
-      <svg viewBox="0 0 24 24" className="size-full" aria-hidden="true">
-        <path d="M12 3 L21 20 H3 Z" fill="currentColor" />
-      </svg>
-    );
-  }
-  if (count === 2) {
-    return (
-      <svg viewBox="0 0 24 24" className="size-full" aria-hidden="true">
-        <path d="M4 19 L12 5 L12 19 Z" fill="currentColor" />
-        <path d="M12 5 L20 19 H12 Z" fill="currentColor" opacity="0.55" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" className="size-full" aria-hidden="true">
-      <path d="M2 18 L7 8 L12 18 Z" fill="currentColor" opacity="0.45" />
-      <path d="M7 18 L12 6 L17 18 Z" fill="currentColor" />
-      <path d="M12 18 L17 8 L22 18 Z" fill="currentColor" opacity="0.7" />
-    </svg>
-  );
+  return <Xero name={count === 1 ? "keycap-1" : count === 2 ? "keycap-2" : "keycap-3"} />;
 }
 
 type NeonHue = "cyan" | "magenta" | "lime" | "amber" | "violet";
@@ -199,6 +152,10 @@ function NeonKey({
   disabled,
   pulse,
   onClick,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  onPointerCancel,
   children,
 }: {
   id?: string;
@@ -208,6 +165,10 @@ function NeonKey({
   disabled?: boolean;
   pulse?: boolean;
   onClick?: () => void;
+  onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerMove?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerUp?: (event: React.PointerEvent<HTMLButtonElement>) => void;
+  onPointerCancel?: (event: React.PointerEvent<HTMLButtonElement>) => void;
   children: ReactNode;
 }) {
   return (
@@ -218,6 +179,10 @@ function NeonKey({
       aria-pressed={on}
       disabled={disabled}
       onClick={onClick}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
       className={`neon-key neon-${hue}${on ? " is-on" : ""}${pulse ? " is-empty" : ""}`}
     >
       {children}
@@ -226,52 +191,9 @@ function NeonKey({
 }
 
 function VoiceIcon({ id }: { id: InstrumentId }) {
-  const pen = {
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.7,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-  };
-  if (id === "glass") {
-    return (
-      <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-        <path d="M8 3h8l-1.2 7.2a3.2 3.2 0 0 1-6.4 0L8 3Z" {...pen} />
-        <path d="M12 13.4V20M9 20h6" {...pen} />
-      </svg>
-    );
-  }
-  if (id === "mallet") {
-    return (
-      <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-        <circle cx="8" cy="7.5" r="3" {...pen} />
-        <path d="M10.2 10 17 19M5 20h14" {...pen} />
-      </svg>
-    );
-  }
-  if (id === "air") {
-    return (
-      <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-        <path d="M3 8c2.2-2.6 4-2.6 6.2 0S13.2 10.6 15.4 8 19.4 5.4 21 8" {...pen} />
-        <path d="M3 15c2.2-2.6 4-2.6 6.2 0s4 2.6 6.2 0 4-2.6 5.6 0" {...pen} />
-      </svg>
-    );
-  }
-  if (id === "bell") {
-    return (
-      <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-        <path d="M6 16c0-4 2.2-6.5 6-6.5S18 12 18 16" {...pen} />
-        <path d="M4.5 16h15M12 6.5V4.5" {...pen} />
-        <circle cx="12" cy="19" r="1.3" fill="currentColor" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 24 24" className="size-5" aria-hidden="true">
-      <path d="M3 15c2-5 3.8-5 5.8 0s3.8 5 5.8 0 3.8-5 5.8 0" {...pen} />
-      <path d="M7 20h10" {...pen} />
-    </svg>
-  );
+  const name =
+    id === "mallet" ? "hammer" : id === "air" ? "flute" : id === "bell" ? "bell" : id === "string" ? "violin" : "wine-glass";
+  return <Xero name={name} />;
 }
 
 export function InstrumentApp() {
@@ -287,9 +209,10 @@ export function InstrumentApp() {
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState("");
   const [linked, setLinked] = useState(false);
+  const [linkPhase, setLinkPhase] = useState<"off" | "connecting" | "connected">("off");
+  const [pairNote, setPairNote] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [fsOn, setFsOn] = useState(false);
-  const [dock, setDock] = useState<DockSide>("split");
   const [booted, setBooted] = useState(false);
   const [qr, setQr] = useState("");
   const [codeOpen, setCodeOpen] = useState(false);
@@ -297,15 +220,14 @@ export function InstrumentApp() {
   const [driving, setDriving] = useState(false);
   const [coach, setCoach] = useState(false);
   const [muted, setMuted] = useState(false);
-  const [tip, setTip] = useState<string | null>(null);
   const [spinLocked, setSpinLocked] = useState(false);
-  const [orientLocked, setOrientLocked] = useState(false);
   const [pairOpen, setPairOpen] = useState(false);
   const [voiceMenu, setVoiceMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const [voicePick, setVoicePick] = useState<InstrumentId | null>(null);
   const [volPop, setVolPop] = useState<{ index: number; x: number; y: number } | null>(null);
   const volHold = useRef(false);
   const volTimer = useRef<number | null>(null);
+  const menuDrag = useRef<{ index: number; x: number; y: number; pulled: boolean } | null>(null);
   const muteRef = useRef(false);
   const spinLockRef = useRef(false);
   const handheldRef = useRef(false);
@@ -335,8 +257,11 @@ export function InstrumentApp() {
   };
 
   useEffect(() => {
-    const stored = loadSpecs();
-    setSpecs(stored);
+    try {
+      localStorage.removeItem(SPEC_KEY);
+    } catch {
+      /* private mode */
+    }
     const savedMerge = Number(localStorage.getItem(MERGE_KEY));
     if (savedMerge) setMerge(clampMerge(savedMerge));
     const savedDetail = Number(localStorage.getItem(DETAIL_KEY));
@@ -371,89 +296,43 @@ export function InstrumentApp() {
         webkitFullscreenElement?: Element | null;
         webkitCurrentFullScreenElement?: Element | null;
       };
-      const on = fullscreenActive(doc);
-      setFsOn(on);
-      const phone = isPhoneLayout({
+      setFsOn(fullscreenActive(doc));
+      handheldRef.current = isPhoneLayout({
         coarse: window.matchMedia("(pointer: coarse)").matches,
         maxTouchPoints: navigator.maxTouchPoints || 0,
         width: window.innerWidth,
         height: window.innerHeight,
       });
-      handheldRef.current = phone;
-      const probe = document.createElement("div");
-      probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none";
-      document.body.appendChild(probe);
-      const inset = (edge: "top" | "bottom") => {
-        probe.style.top = "";
-        probe.style.bottom = "";
-        probe.style.height = `env(safe-area-inset-${edge})`;
-        probe.style[edge] = "0";
-        return probe.getBoundingClientRect().height;
+    };
+    const enterFullscreen = () => {
+      if (!handheldRef.current) return;
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitCurrentFullScreenElement?: Element | null;
       };
-      setDock(dockSide(window.innerWidth, window.innerHeight, inset("top"), inset("bottom")));
-      probe.remove();
+      if (fullscreenActive(doc)) return;
+      const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+      try {
+        if (el.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+        else el.webkitRequestFullscreen?.();
+      } catch {
+        /* the browser kept the address bar */
+      }
     };
     sync();
     window.addEventListener("resize", sync);
     window.addEventListener("orientationchange", sync);
     document.addEventListener("fullscreenchange", sync);
     document.addEventListener("webkitfullscreenchange", sync);
+    window.addEventListener("pointerdown", enterFullscreen, true);
     return () => {
       window.removeEventListener("resize", sync);
       window.removeEventListener("orientationchange", sync);
       document.removeEventListener("fullscreenchange", sync);
       document.removeEventListener("webkitfullscreenchange", sync);
+      window.removeEventListener("pointerdown", enterFullscreen, true);
     };
   }, []);
-
-  const toggleOrient = () => {
-    unlockRef.current();
-    const orient = screen.orientation as ScreenOrientation & {
-      lock?: (mode: string) => Promise<void>;
-      unlock?: () => void;
-    };
-    if (orientLocked) {
-      try {
-        orient.unlock?.();
-      } catch {
-        /* already free */
-      }
-      setOrientLocked(false);
-      return;
-    }
-    const mode = orientationMode(window.innerWidth, window.innerHeight);
-    const el = document.documentElement as HTMLElement & {
-      webkitRequestFullscreen?: () => void;
-    };
-    const doc = document as Document & {
-      webkitFullscreenElement?: Element | null;
-      webkitCurrentFullScreenElement?: Element | null;
-    };
-    if (!fullscreenActive(doc)) {
-      try {
-        if (el.requestFullscreen) el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
-        else el.webkitRequestFullscreen?.();
-      } catch {
-        try {
-          void el.requestFullscreen?.();
-        } catch {
-          /* fullscreen refused */
-        }
-      }
-    }
-    if (!orient.lock) {
-      setOrientLocked(false);
-      setTip("orient");
-      return;
-    }
-    void orient.lock(mode).then(
-      () => setOrientLocked(true),
-      () => {
-        setOrientLocked(false);
-        setTip("orient");
-      },
-    );
-  };
 
   useEffect(() => {
     if (role !== "stage" || code.length < 4) return;
@@ -482,6 +361,12 @@ export function InstrumentApp() {
   }, [specs]);
 
   useEffect(() => {
+    if (!pairNote) return;
+    const id = window.setTimeout(() => setPairNote(false), 4200);
+    return () => window.clearTimeout(id);
+  }, [pairNote]);
+
+  useEffect(() => {
     localStorage.setItem(MERGE_KEY, String(merge));
   }, [merge]);
 
@@ -501,6 +386,7 @@ export function InstrumentApp() {
       vv: 0,
     }));
     const parked: (Vec3 | null)[] = bodies.map(() => null);
+    const stuckNotes: number[][] = bodies.map(() => []);
     const drive: Drive = { screenX: 0, screenY: 0 };
     const HOME_YAW = 0.62;
     const HOME_PITCH = 0.92;
@@ -664,6 +550,11 @@ export function InstrumentApp() {
       }
       if (event.key === "ArrowUp") keys.y = down ? 1 : keys.y > 0 ? 0 : keys.y;
       if (event.key === "ArrowDown") keys.y = down ? -1 : keys.y < 0 ? 0 : keys.y;
+      if (down && (event.key === "Delete" || event.key === "Backspace")) {
+        event.preventDefault();
+        const index = slotRef.current;
+        if (specsRef.current[index]) removeAt(index);
+      }
     };
 
     const paintLights = (pcs: Set<number>) => {
@@ -684,7 +575,7 @@ export function InstrumentApp() {
       const follow =
         (roleRef.current === "stage" || roleRef.current === "ear" || (roleRef.current === "hand" && !drivingRef.current)) &&
         remote.state &&
-        now - remote.at < 400 &&
+        now - remote.at < 1100 &&
         (!seatRef.current || remote.from === seatRef.current);
       let display: Vec3[] | null = null;
       if (follow && remote.state) {
@@ -790,6 +681,14 @@ export function InstrumentApp() {
           });
         }
         while (bodies.length > specs.length) bodies.pop();
+        while (parked.length < bodies.length) {
+          parked.push(null);
+          stuckNotes.push([]);
+        }
+        while (parked.length > bodies.length) {
+          parked.pop();
+          stuckNotes.pop();
+        }
         const poses = bodies.map((body, i) =>
           cavityAnchor(body.u, body.v, shapeRadius(specs[i]?.shape ?? "sphere", specs[i]?.scale ?? 1)),
         );
@@ -800,7 +699,7 @@ export function InstrumentApp() {
           if (held !== null && dragLocal) cavity.hold(held, dragLocal);
           else cavity.release();
           for (let i = 0; i < bodies.length; i++) {
-            if (held === i) cavity.unpin(i);
+            if (held === i && dragLocal) cavity.unpin(i);
             else if (parked[i]) cavity.pin(i, parked[i]!);
             else cavity.unpin(i);
           }
@@ -840,15 +739,20 @@ export function InstrumentApp() {
           continue;
         }
         const hit = mergedNotes(body.u, body.v, mergeRef.current, grid);
-        const midis = [...new Set(hit.midis)];
+        let midis = [...new Set(hit.midis)];
+        const placing = held === i && dragLocal != null;
+        if (placing) stuckNotes[i] = midis;
+        else if (parked[i]) {
+          if (!stuckNotes[i]?.length) stuckNotes[i] = midis;
+          midis = stuckNotes[i];
+        } else stuckNotes[i] = [];
         notes[i] = midis;
         voiced.push(...hit.tris);
         for (const midi of midis) {
           labels.push(midiLabel(midi));
           pcs.add(((midi % 12) + 12) % 12);
         }
-        const placedNote = parked[i] != null || held === i;
-        shapeNotes[i] = placedNote ? midis.map((midi) => midiLabel(midi)).join(" ") : "";
+        shapeNotes[i] = placing || parked[i] ? midis.map((midi) => midiLabel(midi)).join(" ") : "";
       }
       if (noteRef.current) noteRef.current.textContent = [...new Set(labels)].join("  ");
       view?.setShapeNotes(shapeNotes);
@@ -942,8 +846,11 @@ export function InstrumentApp() {
         const was = linkedRef.current;
         linkedRef.current = true;
         setLinked(true);
+        setLinkPhase("connected");
         if (!was) {
           setCodeOpen(false);
+          setPairOpen(false);
+          setPairNote(true);
           resumeAfterDrop();
         }
         return;
@@ -961,6 +868,8 @@ export function InstrumentApp() {
         }
         linkedRef.current = false;
         setLinked(false);
+        setLinkPhase("off");
+        setPairNote(false);
         remote.state = null;
         remote.at = 0;
         orbiting = false;
@@ -976,6 +885,10 @@ export function InstrumentApp() {
 
     const connect = async (roomCode: string, name: string) => {
       setLinkError("");
+      if (name === "hand") {
+        setLinkPhase("connecting");
+        setPairNote(false);
+      }
       room?.close();
       const { P2PRoom } = await import("@/lib/multiplayer");
       selfId = `p${Math.random().toString(36).slice(2, 12)}`;
@@ -985,15 +898,28 @@ export function InstrumentApp() {
         selfId,
         name,
         onPeersChanged: (peers) => {
-          const hands = peers.filter((peer) => peer.name === "hand" && peer.connectionState === "connected");
+          const up = (peer: { connectionState: string; via: "relay" | null }) =>
+            peer.connectionState === "connected" || peer.via === "relay";
+          const hands = peers.filter((peer) => peer.name === "hand" && up(peer));
+          const handPending = peers.some(
+            (peer) =>
+              peer.name === "hand" &&
+              !up(peer) &&
+              peer.connectionState !== "failed" &&
+              peer.connectionState !== "closed",
+          );
           if (name === "stage") {
             const keep = hands.some((peer) => peer.id === seatRef.current);
             const seat = keep ? seatRef.current : (hands[0]?.id ?? "");
             seatRef.current = seat;
             next.broadcast({ kind: "seat", id: seat });
             syncLinked(hands.length);
+            if (hands.length === 0 && handPending) setLinkPhase("connecting");
+            else if (hands.length === 0 && !linkedRef.current) setLinkPhase("off");
           } else {
-            syncLinked(peers.filter((peer) => peer.connectionState === "connected").length);
+            const live = peers.filter((peer) => up(peer)).length;
+            syncLinked(live);
+            if (live === 0 && peers.length > 0) setLinkPhase("connecting");
           }
         },
         onMessage: (from, data) => {
@@ -1019,6 +945,8 @@ export function InstrumentApp() {
       try {
         await next.join();
       } catch {
+        setLinkPhase("off");
+        setPairNote(false);
         setLinkError("The link did not open. Stay on this page and try the code again.");
       }
     };
@@ -1047,6 +975,7 @@ export function InstrumentApp() {
       },
       addType: (shape) => addType(shape),
       addLike: (index) => addLike(index),
+      removeAt: (index) => removeAt(index),
       setInstrument: (index, instrument) => {
         if (!isInstrument(instrument) || index < 0 || index >= specsRef.current.length) return;
         const next = specsRef.current.map((spec, i) => (i === index ? { ...spec, instrument } : spec));
@@ -1132,6 +1061,7 @@ export function InstrumentApp() {
         vv: 0,
       });
       parked.push(null);
+      stuckNotes.push([]);
       const next = [...specsRef.current, { ...src, on: true }];
       specsRef.current = next;
       slotRef.current = next.length - 1;
@@ -1147,6 +1077,7 @@ export function InstrumentApp() {
         vv: 0,
       });
       parked.push(null);
+      stuckNotes.push([]);
       const next = [
         ...specsRef.current,
         { shape, scale: 1, on: true, volume: 0.8, instrument: instrumentFor(shape) },
@@ -1161,6 +1092,7 @@ export function InstrumentApp() {
       cavity?.forget(index);
       bodies.splice(index, 1);
       parked.splice(index, 1);
+      stuckNotes.splice(index, 1);
       const next = specsRef.current.filter((_, i) => i !== index);
       specsRef.current = next;
       if (slotRef.current >= next.length) {
@@ -1183,6 +1115,7 @@ export function InstrumentApp() {
         holdTimer = null;
       }
     };
+    let grabLocal: Vec3 | null = null;
     const beginOrbit = () => {
       if (orbiting) return;
       orbiting = true;
@@ -1208,6 +1141,25 @@ export function InstrumentApp() {
       showSpin();
       view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
     };
+    const followRim = (x: number, y: number) => {
+      if (!view || !grabLocal) return false;
+      const next = view.pullTo(grabLocal, x, y);
+      const dyaw = wrapPi(next.yaw - spin.yaw);
+      const dpitch = wrapPi(next.pitch - spin.pitch);
+      spin.yaw = next.yaw;
+      spin.pitch = next.pitch;
+      spin.vy = 0;
+      spin.vp = 0;
+      if (dyaw !== 0 || dpitch !== 0) {
+        flickTrail.push({ t: performance.now(), dx: -dyaw / TUMBLE, dy: dpitch / TUMBLE });
+        const cutoff = performance.now() - 100;
+        while (flickTrail.length && (flickTrail[0]?.t ?? 0) < cutoff) flickTrail.shift();
+      }
+      homing = false;
+      showSpin();
+      view.setPose(orbit.yaw, orbit.pitch, orbit.roll);
+      return true;
+    };
     const releaseSpin = () => {
       let dx = 0;
       let dy = 0;
@@ -1228,6 +1180,7 @@ export function InstrumentApp() {
     const endOrbit = () => {
       if (!orbiting) return;
       orbiting = false;
+      grabLocal = null;
       document.body.style.cursor = "";
       releaseSpin();
     };
@@ -1248,6 +1201,7 @@ export function InstrumentApp() {
         held = null;
         extracting = false;
         dragLocal = null;
+        grabLocal = null;
         cavity?.release();
         beginOrbit();
         return;
@@ -1265,8 +1219,6 @@ export function InstrumentApp() {
       extracting = false;
       dragLocal = null;
       if (hit !== null) {
-        parked[hit] = null;
-        cavity?.unpin(hit);
         slotRef.current = hit;
         setSlot(hit);
         dismissCoachRef.current();
@@ -1291,12 +1243,17 @@ export function InstrumentApp() {
         }, 420);
         return;
       }
-      if (view?.shellLocal(event.clientX, event.clientY)) beginOrbit();
+      const skin = view?.shellLocal(event.clientX, event.clientY) ?? null;
+      if (skin) {
+        grabLocal = skin;
+        beginOrbit();
+      }
     };
     const move = (event: PointerEvent) => {
       const step = hands.move(event.pointerId, event.clientX, event.clientY);
       if (step.kind === "two") {
         clearHold();
+        grabLocal = null;
         if (!orbiting) beginOrbit();
         applyDrag(step.dx, 0);
         lift = liftFromDrag(lift, step.dy);
@@ -1314,7 +1271,16 @@ export function InstrumentApp() {
         const body = bodies[held];
         const spec = specsRef.current[held];
         if (!body || !spec) return;
-        const outside = view?.pastTheRing(event.clientX, event.clientY) ?? false;
+        const moved = Math.hypot(event.clientX - holdAt.x, event.clientY - holdAt.y) > 8;
+        if (!moved) return;
+        if (parked[held]) {
+          parked[held] = null;
+          stuckNotes[held] = [];
+          cavity?.unpin(held);
+        }
+        const under = document.elementFromPoint(event.clientX, event.clientY);
+        const overMenu = under instanceof Element && !!under.closest("[data-dock], [data-testid=add-tray]");
+        const outside = overMenu || (view?.pastTheRing(event.clientX, event.clientY) ?? false);
         const hitUv = outside ? null : (view?.surfaceAt(event.clientX, event.clientY) ?? null);
         if (hitUv) {
           extracting = false;
@@ -1323,13 +1289,17 @@ export function InstrumentApp() {
           body.vu = 0;
           body.vv = 0;
           dragLocal = cavityAnchor(body.u, body.v, shapeRadius(spec.shape, spec.scale));
+          parked[held] = { x: dragLocal.x, y: dragLocal.y, z: dragLocal.z };
           cavity?.hold(held, dragLocal);
         } else if (outside) {
           extracting = true;
+          dragLocal = null;
+          parked[held] = null;
         }
         return;
       }
       if (!orbiting) return;
+      if (grabLocal && followRim(event.clientX, event.clientY)) return;
       applyDrag(step.dx, step.dy);
     };
     const up = (event: PointerEvent) => {
@@ -1481,6 +1451,33 @@ export function InstrumentApp() {
     }
   };
 
+  const beginMenuDrag = (index: number) => (event: React.PointerEvent<HTMLButtonElement>) => {
+    armVol(index)(event);
+    menuDrag.current = { index, x: event.clientX, y: event.clientY, pulled: false };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveMenuDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = menuDrag.current;
+    if (!drag || drag.pulled) return;
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) <= 28) return;
+    drag.pulled = true;
+    clearVolArm();
+    setVolPop(null);
+    volHold.current = true;
+  };
+
+  const endMenuDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = menuDrag.current;
+    menuDrag.current = null;
+    clearVolArm();
+    if (!drag?.pulled) return;
+    volHold.current = true;
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    const home = hit instanceof Element && hit.closest("[data-shape-row], [data-vol], [data-vol-hold]");
+    if (!home) window.__torus?.removeAt(drag.index);
+  };
+
   const toggleMute = () => {
     muteRef.current = !muteRef.current;
     setMuted(muteRef.current);
@@ -1491,41 +1488,38 @@ export function InstrumentApp() {
     setSpinLocked(spinLockRef.current);
   };
 
-  const join = () => {
-    const next = draft.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
-    if (next.length < 4) return;
+  const join = (raw?: string) => {
+    const next = (raw ?? draft).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+    if (next.length < 4) {
+      setLinkError("Enter all four letters from the computer.");
+      return false;
+    }
+    setLinkError("");
     joinedRef.current = true;
     setRole("hand");
     setDriving(true);
     setCode(next);
+    setDraft(next);
     const hook = window.__torus as (TorusHandle & { connect?: (c: string, n: string) => void }) | undefined;
     hook?.connect?.(next, "hand");
+    return true;
   };
 
-  const renderSession = () => (
+  const renderSession = (withSound = true) => (
     <>
-      <div className="dock-group" style={groupStyle("#3dfff2")}>
-        <NeonKey
-          id="orient-lock"
-          label={orientLocked ? "Unlock orientation" : "Lock orientation"}
-          hue="cyan"
-          on={orientLocked}
-          onClick={toggleOrient}
-        >
-          {orientLocked ? <Lock className="size-4" /> : <LockOpen className="size-4" />}
-        </NeonKey>
-      </div>
-      <div className="dock-group" style={groupStyle("#ff2bd6")}>
-        <NeonKey
-          id="mute"
-          label={quiet || muted ? "Unmute" : "Mute"}
-          hue="magenta"
-          on={quiet || muted}
-          onClick={toggleMute}
-        >
-          {quiet || muted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
-        </NeonKey>
-      </div>
+      {withSound ? (
+        <div className="dock-group" style={groupStyle("#ff2bd6")}>
+          <NeonKey
+            id="mute"
+            label={quiet || muted ? "Unmute" : "Mute"}
+            hue="magenta"
+            on={quiet || muted}
+            onClick={toggleMute}
+          >
+            {quiet || muted ? <Xero name="muted-speaker" /> : <Xero name="speaker-high-volume" />}
+          </NeonKey>
+        </div>
+      ) : null}
       <div className="dock-group" style={groupStyle("#ffe14a")}>
         {role === "stage" && code ? (
           <button
@@ -1533,7 +1527,11 @@ export function InstrumentApp() {
             data-testid="pairing-code"
             aria-label={`Show code ${code}`}
             onClick={() => setCodeOpen(true)}
-            className="neon-code"
+            className={
+              "neon-code" +
+              (linkPhase === "connecting" ? " is-connecting" : "") +
+              (linked ? " is-live" : "")
+            }
           >
             {linked ? <span className="mr-1 inline-block size-1.5 rounded-full bg-magenta align-middle shadow-[0_0_8px_#ff2bd6]" /> : null}
             {code}
@@ -1541,75 +1539,72 @@ export function InstrumentApp() {
         ) : null}
         {role === "stage" && listenUrl ? (
           <a href={listenUrl} target="_blank" rel="noreferrer" aria-label="Listen" className="neon-key neon-amber">
-            <Headphones className="size-4" />
+            <Xero name="headphone" />
           </a>
         ) : null}
         {role === "solo" ? (
           <NeonKey id="pair-open" label="Enter a code" hue="amber" on={pairOpen} onClick={() => setPairOpen(true)}>
-            <Link2 className="size-4" />
+            <Xero name="link" />
           </NeonKey>
         ) : null}
         {role === "ear" || (role === "hand" && !driving) ? (
           <span className="neon-key neon-amber is-on" aria-label="Listening">
-            <Headphones className="size-4" />
+            <Xero name="headphone" />
           </span>
         ) : null}
         {role === "hand" && driving ? (
           <span className="neon-key neon-magenta" aria-label="Sound is on the paired screen">
-            <VolumeX className="size-4" />
+            <Xero name="muted-speaker" />
           </span>
         ) : null}
         <NeonKey id="info" label="About this instrument" hue="violet" onClick={() => setInfoOpen(true)}>
-          <Info className="size-4" />
+          <Xero name="information" />
         </NeonKey>
       </div>
     </>
   );
 
-  const renderPlay = () => (
+  const renderAdds = (inPad: boolean) => (
+    <div className="dock-group" style={groupStyle("#3dfff2")}>
+      {SHAPES.map((shape) => (
+        <NeonKey
+          key={shape}
+          id={`add-${shape}`}
+          label={`Drop a ${shapeName(shape)} inside the torus`}
+          hue={VOICE_HUE[instrumentFor(shape)]}
+          disabled={specs.length >= MAX_SHAPES}
+          pulse={inPad && specs.length === 0}
+          onClick={() => window.__torus?.addType(shape)}
+        >
+          {shapeGlyph(shape)}
+        </NeonKey>
+      ))}
+    </div>
+  );
+
+  const renderPlay = (withAdds: boolean) => (
     <>
-      <div className="dock-group" style={groupStyle("#3dfff2")}>
-        {SHAPES.map((shape) => (
-          <NeonKey
-            key={shape}
-            id={`add-${shape}`}
-            label={`Drop a ${shapeName(shape)} inside the torus`}
-            hue={VOICE_HUE[instrumentFor(shape)]}
-            disabled={specs.length >= MAX_SHAPES}
-            pulse={specs.length === 0}
-            onClick={() => window.__torus?.addType(shape)}
-          >
-            <svg viewBox="0 0 24 24" className="size-5">
-              {shapeGlyph(shape)}
-            </svg>
-          </NeonKey>
-        ))}
-      </div>
+      {withAdds ? renderAdds(true) : null}
       {specs.length > 0 ? (
-        <div className="dock-group" style={groupStyle("#ff2bd6")}>
+        <div className="dock-group" data-shape-row style={groupStyle("#ff2bd6")}>
           {specs.map((spec, index) => (
-            <span
-              key={`${index}-${spec.shape}`}
-              className="contents"
-              data-vol-hold={index}
-              onPointerDown={armVol(index)}
-              onPointerUp={clearVolArm}
-              onPointerCancel={clearVolArm}
-            >
+            <span key={`${index}-${spec.shape}`} className="contents" data-vol-hold={index}>
               <NeonKey
                 id={`power-${index}`}
                 label={
                   slot === index
-                    ? `${spec.on ? "Silence" : "Drop"} the ${shapeName(spec.shape)}`
-                    : `Choose the ${shapeName(spec.shape)}`
+                    ? `${spec.on ? "Silence" : "Drop"} the ${shapeName(spec.shape)}. Drag it off the row to remove it.`
+                    : `Choose the ${shapeName(spec.shape)}. Drag it off the row to remove it.`
                 }
                 hue={VOICE_HUE[spec.instrument]}
                 on={slot === index && spec.on}
                 onClick={() => onShape(index)}
+                onPointerDown={beginMenuDrag(index)}
+                onPointerMove={moveMenuDrag}
+                onPointerUp={endMenuDrag}
+                onPointerCancel={endMenuDrag}
               >
-                <svg viewBox="0 0 24 24" className={"size-5 " + (spec.on ? "" : "opacity-35")}>
-                  {shapeGlyph(spec.shape)}
-                </svg>
+                <span className={spec.on ? "" : "opacity-35"}>{shapeGlyph(spec.shape)}</span>
               </NeonKey>
             </span>
           ))}
@@ -1623,7 +1618,7 @@ export function InstrumentApp() {
             hue="amber"
             onClick={() => setVolume(slot, (specs[slot]?.volume ?? 0.8) - 0.15)}
           >
-            <Minus className="size-4" />
+            <Xero name="minus" />
           </NeonKey>
           <span className="flex h-8 w-1.5 flex-col-reverse justify-center gap-0.5" aria-hidden="true">
             {[0.2, 0.4, 0.6, 0.8, 1].map((mark) => (
@@ -1642,7 +1637,7 @@ export function InstrumentApp() {
             hue="amber"
             onClick={() => setVolume(slot, (specs[slot]?.volume ?? 0.8) + 0.15)}
           >
-            <Plus className="size-4" />
+            <Xero name="plus" />
           </NeonKey>
           <NeonKey
             id="size-down"
@@ -1650,7 +1645,7 @@ export function InstrumentApp() {
             hue="lime"
             onClick={() => window.__torus?.setScale(slot, (specs[slot]?.scale ?? 1) - 0.15)}
           >
-            <Minus className="size-3" />
+            <Xero name="minus" />
           </NeonKey>
           <NeonKey
             id="size-up"
@@ -1658,7 +1653,7 @@ export function InstrumentApp() {
             hue="lime"
             onClick={() => window.__torus?.setScale(slot, (specs[slot]?.scale ?? 1) + 0.15)}
           >
-            <Plus className="size-4" />
+            <Xero name="plus" />
           </NeonKey>
         </div>
       ) : null}
@@ -1723,9 +1718,7 @@ export function InstrumentApp() {
               on={merge === count}
               onClick={() => setMerge(count)}
             >
-              <span className="size-5">
                 <MergeMark count={count} />
-              </span>
             </NeonKey>
           ))}
         </div>
@@ -1735,11 +1728,6 @@ export function InstrumentApp() {
 
   const renderTips = () => (
     <>
-      {tip === "orient" ? (
-        <p data-testid="control-tip" className="px-3 py-1 text-xs text-amber">
-          This browser will not freeze the turn.
-        </p>
-      ) : null}
       {linkError ? <p className="px-3 py-1 text-xs text-magenta">{linkError}</p> : null}
     </>
   );
@@ -1749,8 +1737,9 @@ export function InstrumentApp() {
   return (
     <main
       data-fullscreen={fsOn ? "on" : "off"}
-      data-dock-side={dock}
+      data-dock-side="split"
       data-role={role}
+      data-link={linkPhase}
       className={
         "relative overflow-hidden bg-ink text-bone " + (fsOn ? "fixed inset-0 h-full w-full" : "h-dvh")
       }
@@ -1764,16 +1753,30 @@ export function InstrumentApp() {
         }
       />
 
-      <button
-        type="button"
-        data-testid="spin-lock"
-        aria-pressed={spinLocked}
-        aria-label={spinLocked ? "Unlock the spin" : "Lock the spin"}
-        onClick={toggleLock}
-        className={"spin-lock" + (spinLocked ? " is-on" : "")}
-      >
-        {spinLocked ? <Lock className="size-6" /> : <LockOpen className="size-6" />}
-      </button>
+      <div className="corner-tools">
+        {controlling ? null : (
+          <button
+            type="button"
+            data-testid="mute"
+            aria-pressed={quiet || muted}
+            aria-label={quiet || muted ? "Unmute" : "Mute"}
+            onClick={toggleMute}
+            className={"spin-lock is-sound" + (quiet || muted ? " is-on" : "")}
+          >
+            {quiet || muted ? <Xero name="muted-speaker" /> : <Xero name="speaker-high-volume" />}
+          </button>
+        )}
+        <button
+          type="button"
+          data-testid="spin-lock"
+          aria-pressed={spinLocked}
+          aria-label={spinLocked ? "Unlock the spin" : "Lock the spin"}
+          onClick={toggleLock}
+          className={"spin-lock" + (spinLocked ? " is-on" : "")}
+        >
+          {spinLocked ? <Xero name="locked" /> : <Xero name="unlocked" />}
+        </button>
+      </div>
 
       {controlling ? null : (
         <div className="pointer-events-none absolute top-1/2 right-2 z-10 flex -translate-y-1/2 flex-col gap-1">
@@ -1799,49 +1802,27 @@ export function InstrumentApp() {
         >
           <div className="hand-grid">
             {renderSession()}
-            {renderPlay()}
+            {renderPlay(true)}
             <div ref={noteRef} data-testid="notes" className="hand-notes" />
             {renderTips()}
           </div>
         </div>
       ) : (
         <>
-          <div
-            ref={noteRef}
-            data-testid="notes"
-            className={
-              "note-readout pointer-events-none absolute inset-x-4 z-10 truncate text-center font-display text-3xl tracking-wide " +
-              (dock === "bottom"
-                ? "top-[max(0.55rem,env(safe-area-inset-top))]"
-                : "top-[max(4.2rem,calc(env(safe-area-inset-top)+3.6rem))]")
-            }
-          />
+          <div ref={noteRef} data-testid="notes" className="note-readout pointer-events-none absolute inset-x-4 z-10 truncate text-center font-display text-3xl tracking-wide" />
 
-          {dock !== "bottom" ? (
-            <header
-              data-dock
-              className="absolute inset-x-0 top-0 z-30 pt-[max(0.35rem,env(safe-area-inset-top))]"
-            >
-              <div className="edge-bar pb-1 pr-16">
-                {renderSession()}
-                {dock === "top" ? renderPlay() : null}
-              </div>
+          <header data-dock className="chrome-top">
+            <div className="chrome-row">
+              {renderSession(false)}
               {renderTips()}
-            </header>
-          ) : null}
-
-          {dock !== "top" ? (
-            <footer
-              data-dock
-              className="absolute inset-x-0 bottom-0 z-30 pb-[max(0.35rem,env(safe-area-inset-bottom))]"
-            >
-              {dock === "bottom" ? renderTips() : null}
-              <div className="edge-bar pt-1">
-                {dock === "bottom" ? renderSession() : null}
-                {renderPlay()}
-              </div>
-            </footer>
-          ) : null}
+            </div>
+          </header>
+          <footer data-dock className="chrome-bottom">
+            <div className="chrome-row">{renderPlay(false)}</div>
+            <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
+              {renderAdds(false)}
+            </div>
+          </footer>
         </>
       )}
 
@@ -1864,6 +1845,45 @@ export function InstrumentApp() {
         </div>
       ) : null}
 
+      {linkPhase === "connecting" || pairNote ? (
+        <div
+          data-testid="pair-status"
+          data-phase={pairNote && linkPhase === "connected" ? "connected" : "connecting"}
+          role="status"
+          className={
+            "pair-status" +
+            (role === "hand" ? " is-card" : "") +
+            (pairNote && linkPhase === "connected" ? " is-connected" : " is-connecting")
+          }
+        >
+          {pairNote && linkPhase === "connected" ? (
+            <>
+              <span className="pair-status-title">Connected</span>
+              <span>On the same network this works better.</span>
+            </>
+          ) : (
+            <>
+              <Xero name="hourglass-not-done" className="animate-spin" />
+              <span className="pair-status-title">Connecting{code ? ` ${code}` : ""}</span>
+              <span>On the same network this is more reliable.</span>
+              {role === "hand" ? (
+                <button
+                  type="button"
+                  className="pair-cancel"
+                  onClick={() => {
+                    setLinkPhase("off");
+                    setPairNote(false);
+                    setPairOpen(true);
+                  }}
+                >
+                  Try another code
+                </button>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : null}
+
       {codeOpen && role === "stage" && code ? (
         <div
           className="absolute inset-0 z-50 flex items-center justify-center bg-ink/80 px-6"
@@ -1878,6 +1898,13 @@ export function InstrumentApp() {
           >
             <p className="text-xs tracking-[0.28em] text-ink/50 uppercase">This screen</p>
             <p className="mt-3 font-display text-7xl leading-none tracking-[0.18em] text-ink">{code}</p>
+            <p className="mt-4 text-sm text-ink/70" data-testid="pair-card-status">
+              {linkPhase === "connecting"
+                ? "Connecting…"
+                : linked
+                  ? "Connected. On the same network this works better."
+                  : "Waiting for a phone"}
+            </p>
             {qr ? (
               <img src={qr} alt={`Scan to control session ${code}`} className="mx-auto mt-6 block size-64" />
             ) : null}
@@ -1897,7 +1924,7 @@ export function InstrumentApp() {
           data-testid="boot"
           className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
         >
-          <Loader2 className="size-8 animate-spin text-cyan drop-shadow-[0_0_12px_#3dfff2]" />
+          <Xero name="hourglass-not-done" className="is-boot animate-spin" />
         </div>
       ) : null}
 
@@ -1914,10 +1941,9 @@ export function InstrumentApp() {
             onClick={(event) => event.stopPropagation()}
             onSubmit={(event) => {
               event.preventDefault();
-              const next = draft.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
-              if (next.length < 4) return;
-              join();
-              setPairOpen(false);
+              const field = event.currentTarget.querySelector("input");
+              const raw = field instanceof HTMLInputElement ? field.value : draft;
+              if (join(raw)) setPairOpen(false);
             }}
           >
             <p className="text-xs tracking-[0.28em] text-ink/50 uppercase">Computer code</p>
@@ -1990,14 +2016,14 @@ export function InstrumentApp() {
                 onClick={() => setInfoOpen(false)}
                 className="flex size-11 items-center justify-center rounded-full border border-bone/20 text-bone"
               >
-                <ChevronDown className="size-5" />
+                <Xero name="cross-mark" />
               </button>
             </div>
             <div className="mt-5 space-y-5 text-sm leading-relaxed text-bone-dim">
               <section>
                 <h2 className="font-display text-2xl text-gold">Start</h2>
                 <p className="mt-1">
-                  The ring opens empty. The shapes along the bottom drop one inside the glass, and the tone fades in.
+                  The ring opens empty. The blinking shapes in the bottom corner drop one inside the glass, and the tone fades in.
                 </p>
               </section>
               <section>
@@ -2011,13 +2037,13 @@ export function InstrumentApp() {
               <section>
                 <h2 className="font-display text-2xl text-gold">Move</h2>
                 <p className="mt-1">
-                  Drag the glass and keep pulling. The rim travels with your hand, up or down, and a long pull flips the ring over.
-                  Let go and it keeps spinning that way. Spin again to go faster, then it slows down. The lock in the top corner holds the speed it has right now.
+                  Drag the glass and keep pulling. The part under your hand follows. Pull down on the outside facing you and the ring rolls toward you. Pull down on the far inside and that edge goes down, so the ring rolls up and away. Pull the near rim up and it rolls away.
+                  Let go and it keeps spinning that way. Spin again to go faster, then it slows down. The lock in the top corner holds the speed it has right now. The sound button is beside it.
                   The scroll wheel zooms. The ring can shrink until it is a quarter of the screen.
-                  Drag a shape onto a triangle and let go. It stays there, that note holds, and the name stays above it.
-                  Drag it past the ring and it leaves.
+                  Drag a shape onto a triangle and hold it there. It stays, that note holds, and the name stays above it.
+                  Drag the shape past the ring, or drag its button off the row, or select it and press delete, and it leaves.
                   Two fingers slide the glass up or down. One finger up and the other down twists the glass the way the fingers turn. Pinch to zoom. One finger still turns it.
-                  On a phone, hold it upright or sideways. When the phone is level, the glass eases back to level. Tilt and it follows.
+                  On a phone, the screen fills the window. Hold it upright or sideways and the buttons stay put. When the phone is level, the glass eases back to level. Tilt and it follows.
                   Left and right arrows change the spin by one percent. Up and down nudge the shapes.
                 </p>
               </section>
@@ -2039,6 +2065,7 @@ export function InstrumentApp() {
                 <p className="mt-1">
                   A computer shows a code. Click it to bring the code to the center. A phone enters that code and becomes the controller:
                   the buttons sit in the middle of the screen and the ring stays on the computer. Move the phone and the computer’s ring follows.
+                  When the link comes up, both screens say they are connected. On the same network the motion stays smoother.
                   The phone stays silent. If the phone drops, the sound fades, the ring returns to center, and the code comes back for the next person.
                   Each computer has its own code, so several pairs can play at once. Mute on the phone quiets the computer too.
                   The listen link is for everyone else. A phone used on its own does not join a room until you enter a code.
@@ -2052,7 +2079,11 @@ export function InstrumentApp() {
                   <a className="text-gold underline" href="https://github.com/dimforge/rapier">
                     Rapier
                   </a>
-                  , held inside the glass.
+                  , held inside the glass. The icons are{" "}
+                  <a className="text-gold underline" href="https://github.com/maximusmaximus/xeroemoji">
+                    Xero Emoji
+                  </a>{" "}
+                  by Max Infeld.
                 </p>
               </section>
             </div>
@@ -2066,7 +2097,8 @@ export function InstrumentApp() {
                 className="mt-5 flex gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  join();
+                  const field = event.currentTarget.querySelector("input");
+                  join(field instanceof HTMLInputElement ? field.value : draft);
                 }}
               >
                 <input
