@@ -901,6 +901,75 @@
     max(0.5rem, env(safe-area-inset-left));
 }
 
+.dock-strip-wrap {
+  position: relative;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.dock-strip-wrap::before,
+.dock-strip-wrap::after {
+  content: "";
+  position: absolute;
+  top: -0.25rem;
+  bottom: -0.25rem;
+  z-index: 4;
+  width: 2.6rem;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.dock-strip-wrap::before {
+  left: -0.25rem;
+  background: linear-gradient(to right, rgb(5 6 10 / 0.96) 22%, rgb(5 6 10 / 0));
+}
+
+.dock-strip-wrap::after {
+  right: -0.25rem;
+  background: linear-gradient(to left, rgb(5 6 10 / 0.96) 22%, rgb(5 6 10 / 0));
+}
+
+.dock-strip-wrap.has-fade-left::before,
+.dock-strip-wrap.has-fade-right::after {
+  opacity: 1;
+}
+
+.strip-cue {
+  position: absolute;
+  top: 50%;
+  z-index: 6;
+  display: flex;
+  width: 1.6rem;
+  height: 2.15rem;
+  transform: translateY(-50%);
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1.25px solid rgb(255 225 74 / 0.85);
+  background: rgb(5 6 10 / 0.92);
+  color: #ffe14a;
+  box-shadow: 0 0 12px rgb(255 225 74 / 0.55);
+  pointer-events: auto;
+}
+
+.strip-cue .ui-ico {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+.strip-cue.is-left {
+  left: 0;
+}
+
+.strip-cue.is-right {
+  right: 0;
+}
+
+.dock-strip-wrap.has-fade-right .dock-strip {
+  padding-right: 1.9rem;
+}
+
 .dock-strip {
   display: flex;
   align-items: center;
@@ -929,7 +998,7 @@
   pointer-events: none;
 }
 
-.dock-primary .dock-strip {
+.dock-primary .dock-strip-wrap {
   flex: 1 1 auto;
 }
 
