@@ -20,6 +20,15 @@ import {
   type Vec3,
 } from "./motion";
 import {
+  CAMERA_ELEVATION,
+  cameraFarClip,
+  cameraFarDistance,
+  cameraFitDistance,
+  DEFAULT_FOV,
+  homePoseForViewport,
+  NEAR_CAMERA_DIST,
+} from "./stage";
+import {
   gridFromDetail,
   clampDetail,
   midiLabel,
@@ -140,6 +149,9 @@ export class TorusView {
   private probeGeoms: THREE.BufferGeometry[] = [];
   private disposed = false;
   private dist = 13.6;
+  private fitted = false;
+  private userZoomed = false;
+  private lastPortrait: boolean | null = null;
   private detail = 0;
   private triMesh: THREE.Mesh | null = null;
   private triGeo: THREE.BufferGeometry | null = null;
@@ -154,6 +166,7 @@ export class TorusView {
   private readonly qAlign = new THREE.Quaternion();
   private readonly qDelta = new THREE.Quaternion();
   private readonly qInv = new THREE.Quaternion();
+  private readonly qWorld = new THREE.Quaternion();
   private readonly qUpright = new THREE.Quaternion();
   private readonly axis = new THREE.Vector3();
   private readonly raycaster = new THREE.Raycaster();
@@ -178,20 +191,34 @@ export class TorusView {
   private room: THREE.Scene | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
-    const renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: true,
-      alpha: false,
-      powerPreference: "high-performance",
-    });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: false,
+        powerPreference: "high-performance",
+      });
+    } catch {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        alpha: false,
+        powerPreference: "default",
+      });
+    }
     renderer.setClearColor(INK, 1);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 3));
+    const mobile =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(pointer: coarse)").matches ||
+        Math.min(window.innerWidth, window.innerHeight) <= 540);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 2 : 3));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ReinhardToneMapping;
     renderer.toneMappingExposure = 1.68;
     this.renderer = renderer;
 
-    const camera = new THREE.PerspectiveCamera(30, 1, 0.08, 48);
+    const camera = new THREE.PerspectiveCamera(DEFAULT_FOV, 1, 0.08, 160);
     this.camera = camera;
     this.scene.add(camera);
 
@@ -207,13 +234,13 @@ export class TorusView {
     this.scene.add(rim);
     const heart = new THREE.PointLight(0x3dfff2, 22, 14, 2);
     heart.position.set(0, 0, 0);
-    this.scene.add(heart);
+    this.face.add(heart);
     const heart2 = new THREE.PointLight(0xff2bd6, 14, 12, 2);
     heart2.position.set(0.4, -0.6, 1.2);
-    this.scene.add(heart2);
+    this.face.add(heart2);
     const heart3 = new THREE.PointLight(0xc084fc, 9, 11, 2);
     heart3.position.set(-0.9, 1.05, -0.55);
-    this.scene.add(heart3);
+    this.face.add(heart3);
 
     try {
       const pmrem = new THREE.PMREMGenerator(renderer);
@@ -317,10 +344,21 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     const canvas = this.renderer.domElement;
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
+    const mobile =
+      window.matchMedia?.("(pointer: coarse)").matches || Math.min(w, h) <= 540;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 2 : 3));
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / Math.max(1, h);
+    this.camera.far = cameraFarClip(this.camera.aspect, this.camera.fov);
     this.camera.updateProjectionMatrix();
-    this.dist = Math.min(this.farDistance(), Math.max(4.2, this.dist));
+    const portrait = h >= w;
+    if (!this.fitted || (this.lastPortrait !== portrait && !this.userZoomed)) {
+      this.dist = cameraFitDistance(this.camera.aspect, this.camera.fov, homePoseForViewport(w, h));
+      this.fitted = true;
+    } else {
+      this.dist = Math.min(this.farDistance(), Math.max(NEAR_CAMERA_DIST, this.dist));
+    }
+    this.lastPortrait = portrait;
     this.applyCamera();
   }
 
@@ -363,9 +401,10 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       y: -((y - rect.top) / rect.height) * 2 + 1,
     };
     this.camera.updateMatrixWorld(true);
+    const liftY = this.face.position.y;
     const project = (yaw: number, pitch: number) => {
       const w = posePoint({ yaw, pitch, roll: this.face.rotation.z }, local);
-      this.labelPos.set(w.x, w.y, w.z).project(this.camera);
+      this.labelPos.set(w.x, w.y + liftY, w.z).project(this.camera);
       if (this.labelPos.z > 1) return null;
       return { x: this.labelPos.x, y: this.labelPos.y };
     };
@@ -417,7 +456,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       z: skin.z + n.z * gap,
     });
     this.camera.updateMatrixWorld(true);
-    this.labelPos.set(p.x, p.y, p.z).project(this.camera);
+    this.labelPos.set(p.x, p.y + this.face.position.y, p.z).project(this.camera);
     if (this.labelPos.z > 1) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     return {
@@ -426,23 +465,45 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     };
   }
   zoomBy(delta: number): void {
-    const next = this.dist * (1 - delta);
-    this.dist = Math.min(this.farDistance(), Math.max(4.2, next));
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const clamped = Math.min(1.5, Math.max(-1.5, delta));
+    const next = this.dist * Math.exp(-clamped);
+    this.dist = Math.min(this.farDistance(), Math.max(NEAR_CAMERA_DIST, next));
+    this.userZoomed = Math.abs(this.dist - this.fitDistance()) > 0.35;
+    this.applyCamera();
+  }
+
+  setDistance(dist: number, markUser = true): void {
+    if (!Number.isFinite(dist)) return;
+    this.dist = Math.min(this.farDistance(), Math.max(NEAR_CAMERA_DIST, dist));
+    this.userZoomed = markUser;
+    this.applyCamera();
+  }
+
+  fitDistance(pose?: { yaw: number; pitch: number; roll?: number }): number {
+    const canvas = this.renderer.domElement;
+    const w = canvas.clientWidth || window.innerWidth;
+    const h = canvas.clientHeight || window.innerHeight;
+    return cameraFitDistance(this.camera.aspect || w / Math.max(1, h), this.camera.fov, pose ?? homePoseForViewport(w, h));
+  }
+
+  nearDistance(): number {
+    return NEAR_CAMERA_DIST;
+  }
+
+  fitView(pose?: { yaw: number; pitch: number; roll?: number }): void {
+    this.dist = this.fitDistance(pose);
+    this.userZoomed = false;
+    this.fitted = true;
     this.applyCamera();
   }
 
   /**
    * Furthest camera. The ring's width on screen is then a quarter of the view,
-   * so the scroll wheel can shrink it that far and no further.
+   * so zoom-out can shrink it that far without hitting the far clipping plane.
    */
-  private farDistance(): number {
-    const vFov = (this.camera.fov * Math.PI) / 180;
-    const aspect = Math.max(0.25, this.camera.aspect || 1);
-    const tanH = Math.tan(vFov / 2) * aspect;
-    const diameter = 2 * (MAJOR_R + MINOR_R);
-    const viewDist = diameter / (2 * 0.25 * Math.max(0.04, tanH));
-    const along = (aspect > 1.15 ? 1 : 1.05) * Math.hypot(0.16, 1);
-    return Math.max(8, viewDist / along);
+  farDistance(): number {
+    return cameraFarDistance(this.camera.aspect || 1, this.camera.fov);
   }
 
   distance(): number {
@@ -455,10 +516,16 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
   }
 
   private applyCamera(): void {
-    const wide = this.camera.aspect > 1.15;
-    const dist = this.dist * (wide ? 1 : 1.05);
-    this.camera.position.set(0, dist * 0.16, dist);
-    this.camera.lookAt(0, -0.2, 0);
+    const portrait = this.camera.aspect < 1;
+    const dist = this.dist;
+    this.camera.position.set(0, dist * CAMERA_ELEVATION, dist);
+    if (portrait) {
+      const tanV = Math.tan(((this.camera.fov * Math.PI) / 180) / 2);
+      const lookY = -Math.min(0.95, dist * tanV * 0.085);
+      this.camera.lookAt(0, lookY, 0);
+    } else {
+      this.camera.lookAt(0, -0.2, 0);
+    }
   }
 
   setPose(yaw: number, pitch: number, roll = this.face.rotation.z): void {
@@ -504,9 +571,10 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width < 1) return false;
     const pose = this.glassPose();
+    const liftY = this.face.position.y;
     const project = (p: Vec3) => {
       const w = posePoint(pose, p);
-      this.labelPos.set(w.x, w.y, w.z).project(this.camera);
+      this.labelPos.set(w.x, w.y + liftY, w.z).project(this.camera);
       return {
         x: (this.labelPos.x * 0.5 + 0.5) * rect.width + rect.left,
         y: (-this.labelPos.y * 0.5 + 0.5) * rect.height + rect.top,
@@ -533,7 +601,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       if (index >= 0 && this.probes[index]?.visible) return index;
     }
     let best = -1;
-    let bestD = 72;
+    let bestD = 36;
     this.probes.forEach((mesh, i) => {
       if (!mesh.visible) return;
       this.labelPos.copy(mesh.position).project(this.camera);
@@ -558,6 +626,35 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
         y: (-this.labelPos.y * 0.5 + 0.5) * rect.height + rect.top,
       };
     });
+  }
+
+  /** Axis-aligned screen rectangle covering the outer torus tube in CSS pixels. */
+  screenBounds(): { left: number; right: number; top: number; bottom: number; width: number; height: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) return null;
+    this.camera.updateMatrixWorld(true);
+    const pose = this.glassPose();
+    const liftY = this.face.position.y;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (let i = 0; i < 24; i++) {
+      const u = (i / 24) * Math.PI * 2;
+      for (let j = 0; j < 8; j++) {
+        const v = (j / 8) * Math.PI * 2;
+        const w = posePoint(pose, torusPoint(u, v));
+        this.labelPos.set(w.x, w.y + liftY, w.z).project(this.camera);
+        if (this.labelPos.z > 1) return null;
+        const sx = (this.labelPos.x * 0.5 + 0.5) * rect.width + rect.left;
+        const sy = (-this.labelPos.y * 0.5 + 0.5) * rect.height + rect.top;
+        if (sx < left) left = sx;
+        if (sx > right) right = sx;
+        if (sy < top) top = sy;
+        if (sy > bottom) bottom = sy;
+      }
+    }
+    return { left, right, top, bottom, width: right - left, height: bottom - top };
   }
 
   private ensureProbes(specs: ProbeSpec[]): void {
@@ -739,6 +836,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     const t = easeOutCubic(insert);
     const placed: PlacedProbe[] = [];
     this.group.updateMatrixWorld(true);
+    this.group.getWorldQuaternion(this.qWorld);
     bodies.forEach((body, i) => {
       const spec = specs[i];
       const mesh = this.probes[i];
@@ -768,7 +866,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       const plus = this.pluses[i];
       if (plus) plus.visible = false;
       const n = torusNormal(body.u, body.v);
-      this.normal.set(n.x, n.y, n.z).applyQuaternion(this.group.quaternion);
+      this.normal.set(n.x, n.y, n.z).applyQuaternion(this.qWorld);
       if (this.normal.lengthSq() < 1e-6) this.normal.set(0, 1, 0);
       this.normal.normalize();
       this.qAlign.setFromUnitVectors(this.up, this.normal);
@@ -928,6 +1026,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
   render(): void {
     if (this.disposed) return;
     this.group.updateMatrixWorld(true);
+    this.group.getWorldQuaternion(this.qWorld);
     this.veil();
     const cam = this.camera.position;
     for (const label of this.noteSprites) {
@@ -935,7 +1034,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       const n = label.userData.n as { x: number; y: number; z: number } | undefined;
       if (!n) continue;
       label.getWorldPosition(this.labelPos);
-      this.labelNormal.set(n.x, n.y, n.z).applyQuaternion(this.group.quaternion);
+      this.labelNormal.set(n.x, n.y, n.z).applyQuaternion(this.qWorld);
       this.toCam.copy(cam).sub(this.labelPos);
       label.visible = this.labelNormal.dot(this.toCam) > 0.15;
     }

@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { dockSide, enterLandscapeStage, heldAngle, isPhoneLayout, orientationMode, shouldLockOrientation } from "./stage.ts";
+import {
+  cameraFarClip,
+  cameraFarDistance,
+  cameraFitDistance,
+  dockSide,
+  enterLandscapeStage,
+  heldAngle,
+  homePoseForViewport,
+  isPhoneLayout,
+  NEAR_CAMERA_DIST,
+  orientationMode,
+  shouldLockOrientation,
+} from "./stage.ts";
 
 const now = async () => {};
 
@@ -39,6 +51,30 @@ describe("phone layout", () => {
     assert.equal(dockSide(844, 390, 0, 0), "bottom");
     assert.equal(dockSide(1280, 800, 0, 0), "bottom");
     assert.equal(dockSide(390, 700, 20, 0), "bottom");
+  });
+
+  it("starts vertical in portrait and angled in landscape", () => {
+    const portrait = homePoseForViewport(390, 844);
+    assert.ok(Math.abs(portrait.pitch - Math.PI / 2) < 1e-6);
+    assert.ok(Math.abs(portrait.yaw) < 0.5);
+    const landscape = homePoseForViewport(1280, 800);
+    assert.equal(landscape.yaw, 0.62);
+    assert.equal(landscape.pitch, 0.92);
+  });
+
+  it("fits the full vertical torus inside a narrow portrait screen and avoids far clipping", () => {
+    const aspect = 390 / 844;
+    const pose = homePoseForViewport(390, 844);
+    const fit = cameraFitDistance(aspect, 30, pose);
+    const far = cameraFarDistance(aspect, 30);
+    const clip = cameraFarClip(aspect, 30);
+    assert.ok(fit > 24 && fit < 36, `unexpected portrait fit distance ${fit}`);
+    assert.ok(NEAR_CAMERA_DIST < 3, "must allow zooming closely into the glass");
+    assert.ok(far > fit * 2.5, `far ${far} should allow shrinking well past fit ${fit}`);
+    assert.ok(clip > far * 1.2, `far clip ${clip} must clear max zoom-out ${far}`);
+
+    const deskFit = cameraFitDistance(1280 / 800, 30, homePoseForViewport(1280, 800));
+    assert.ok(deskFit > 12 && deskFit < 18, `unexpected desktop fit distance ${deskFit}`);
   });
 });
 

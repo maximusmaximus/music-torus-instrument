@@ -127,6 +127,18 @@ export class HandRig {
     return { kind: "one", dx, dy, x, y };
   }
 
+  count(): number {
+    return this.pts.size;
+  }
+
+  /** Drop all tracked pointers when the window blurs or hides so a lost cancel cannot jam input. */
+  reset(): void {
+    this.pts.clear();
+    this.mode = "idle";
+    this.span = 0;
+    this.angle = 0;
+  }
+
   up(id: number): HandUp {
     if (!this.pts.has(id)) return "idle";
     this.pts.delete(id);

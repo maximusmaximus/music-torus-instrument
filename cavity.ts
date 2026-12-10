@@ -36,6 +36,7 @@ export class CavityWorld {
   private grab: Vec3 | null = null;
   private grabIndex = -1;
   private pose: { yaw: number; pitch: number; roll?: number } = { yaw: 0, pitch: 0 };
+  private worldGravity: Vec3 = { x: 0, y: -9.2, z: 0 };
   private shell: RAPIER.RigidBody;
   private glass: RAPIER.Collider | null = null;
   private glassDetail = -1;
@@ -69,11 +70,18 @@ export class CavityWorld {
     );
   }
 
-  /** World-down, expressed in the torus frame, so tilting the ring rolls the shapes. */
-  setPose(pose: { yaw: number; pitch: number; roll?: number }): void {
+  /** Express screen-world gravity in the torus frame so tilting the phone or ring rolls the shapes. */
+  setPose(pose: { yaw: number; pitch: number; roll?: number }, worldGravity?: Vec3): void {
     this.pose = pose;
-    const g = unposePoint(pose, { x: 0, y: -9.2, z: 0 });
+    if (worldGravity) {
+      this.worldGravity = { x: worldGravity.x, y: worldGravity.y, z: worldGravity.z };
+    }
+    const g = unposePoint(pose, this.worldGravity);
     this.world.gravity = g;
+  }
+
+  gravity(): Vec3 {
+    return { ...this.worldGravity };
   }
 
   hold(index: number, local: Vec3): void {
@@ -177,7 +185,8 @@ export class CavityWorld {
       const back = pullInside(at, limit);
       actor.body.setTranslation(back, true);
       const vel = actor.body.linvel();
-      actor.body.setLinvel({ x: vel.x * 0.25, y: Math.min(0, vel.y), z: vel.z * 0.25 }, true);
+      const clamped = dampOutwardVelocity(at, vel);
+      actor.body.setLinvel(clamped, true);
     }
   }
 
@@ -228,6 +237,28 @@ function pullInside(p: Vec3, limit: number): Vec3 {
   const dz = p.z - cz;
   const len = Math.hypot(dx, dy, dz) || 1;
   return { x: cx + (dx / len) * limit, y: (dy / len) * limit, z: cz + (dz / len) * limit };
+}
+
+/** Strip only velocity heading out through the glass wall so shapes glide cleanly along a vertical loop. */
+function dampOutwardVelocity(p: Vec3, v: Vec3): Vec3 {
+  const radial = Math.hypot(p.x, p.z);
+  const cx = (radial > 1e-4 ? p.x / radial : 1) * MAJOR_R;
+  const cz = (radial > 1e-4 ? p.z / radial : 0) * MAJOR_R;
+  const dx = p.x - cx;
+  const dy = p.y;
+  const dz = p.z - cz;
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const nx = dx / len;
+  const ny = dy / len;
+  const nz = dz / len;
+  const out = v.x * nx + v.y * ny + v.z * nz;
+  if (out <= 0) return { x: v.x * 0.96, y: v.y * 0.96, z: v.z * 0.96 };
+  const bounce = 1.12 * out;
+  return {
+    x: (v.x - nx * bounce) * 0.92,
+    y: (v.y - ny * bounce) * 0.92,
+    z: (v.z - nz * bounce) * 0.92,
+  };
 }
 
 function colliderFor(spec: ProbeSpec): RAPIER.ColliderDesc {

@@ -11,10 +11,15 @@ import {
   coastPose,
   composePose,
   defaultShelf,
+  deviceGravity,
   flickVelocity,
-  levelOffset,
+  gravityToTiltOffset,
+  LEVEL_TOWARD,
+  normalizeVec3,
   pointToTorus,
   scaleSpin,
+  screenDragInRoll,
+  topSpawnUv,
   TUMBLE,
   tumble,
   wrap,
@@ -25,15 +30,29 @@ import {
   type TorusPose,
   type Vec3,
 } from "./motion";
+import {
+  classifySignalingStatus,
+  evaluateRoomPeers,
+  isAckMessage,
+  normalizePairCode,
+  selectDriverSeat,
+  type PairRole,
+  type RoomPeer,
+} from "./pairing";
 import { decodeState, encodeState, specsFromWire, type WireState } from "./protocol";
-import { fullscreenActive, heldAngle, isPhoneLayout } from "./stage";
+import {
+  fullscreenActive,
+  heldAngle,
+  homePoseForViewport,
+  isPhoneLayout,
+  orientationMode,
+} from "./stage";
 import {
   clampDetail,
   clampMerge,
   gridFromDetail,
   mergedNotes,
   midiLabel,
-  triangleCount,
   type MergeCount,
   type TriId,
 } from "./theory";
@@ -41,12 +60,12 @@ import {
   clampScale,
   clampVolume,
   instrumentFor,
+  INSTRUMENTS,
   isInstrument,
   isShape,
   MAX_SHAPES,
-  SHAPES,
-  INSTRUMENTS,
   shapeRadius,
+  SHAPES,
   SPEC_KEY,
   type InstrumentId,
   type ProbeSpec,
@@ -57,8 +76,16 @@ import { Xero } from "./xero";
 
 const MERGE_KEY = "torus-merge-v1";
 const DETAIL_KEY = "torus-detail-v2";
+const GRAVITY_MAG = 9.2;
 
-type Role = "solo" | "stage" | "hand" | "ear";
+type GyroState = "unavailable" | "prompt" | "on" | "off" | "denied";
+
+type RoomClient = {
+  join: () => Promise<void>;
+  broadcast: (data: unknown) => void;
+  send?: (data: unknown, peerId?: string) => void;
+  close: () => void;
+};
 
 type TorusHandle = {
   ready: boolean;
@@ -72,22 +99,34 @@ type TorusHandle = {
   addType: (shape: ShapeId) => void;
   addLike: (index: number) => void;
   removeAt: (index: number) => void;
+  unpinAt: (index: number) => void;
   setInstrument: (index: number, instrument: InstrumentId) => void;
   insert: () => void;
   lift: () => void;
   openInfo: () => void;
   getPose: () => { yaw: number; pitch: number };
   getSpin: () => { yaw: number; pitch: number; vy: number; vp: number };
-  setTilt: (yaw: number, pitch: number) => void;
+  getGravity: () => Vec3;
+  getGyroState: () => GyroState;
+  setTilt: (yaw: number, pitch: number, roll?: number) => void;
   applyOrient: (beta: number, gamma: number, angle: number) => void;
   acceptPose: (yaw: number, pitch: number, vy?: number, vp?: number) => void;
+  recenter: () => void;
+  fitView: () => void;
+  zoomBy: (delta: number) => void;
   shellAt: (x: number, y: number) => boolean;
   getZoom: () => number;
+  getFitZoom: () => number;
+  getBounds: () => { left: number; right: number; top: number; bottom: number; width: number; height: number } | null;
   getPan: () => number;
   getRoll: () => number;
   getShelves: () => Array<{ x: number; y: number }>;
   probeScreen: () => Array<{ x: number; y: number }>;
   containment: () => Array<{ tube: number; reach: number; inside: boolean }>;
+  connect?: (code: string, name: PairRole) => Promise<void>;
+  disconnect?: () => void;
+  toggleGyro?: () => void;
+  setHoldZoom?: (dir: -1 | 0 | 1) => void;
 };
 
 declare global {
@@ -130,6 +169,54 @@ function MergeMark({ count }: { count: MergeCount }) {
   return <Xero name={count === 1 ? "keycap-1" : count === 2 ? "keycap-2" : "keycap-3"} />;
 }
 
+function VoiceIcon({ id }: { id: InstrumentId }) {
+  const name =
+    id === "mallet" ? "hammer" : id === "air" ? "flute" : id === "bell" ? "bell" : id === "string" ? "violin" : "wine-glass";
+  return <Xero name={name} />;
+}
+
+function TiltIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <rect x="7.5" y="3.5" width="9" height="17" rx="2" transform="rotate(-14 12 12)" />
+      <path d="M4.2 14.5a8.5 8.5 0 0 1 1.1-6.9" />
+      <path d="M19.8 9.5a8.5 8.5 0 0 1-1.1 6.9" />
+    </svg>
+  );
+}
+
+function RecenterIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <circle cx="12" cy="12" r="5.5" />
+      <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function FullscreenIcon({ active }: { active: boolean }) {
+  return active ? (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+    </svg>
+  );
+}
+
+function DropFreeIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <path d="M12 4v12" />
+      <path d="m7.5 11.5 4.5 4.5 4.5-4.5" />
+      <path d="M6 20h12" />
+    </svg>
+  );
+}
+
 type NeonHue = "cyan" | "magenta" | "lime" | "amber" | "violet";
 
 function groupStyle(color: string): CSSProperties {
@@ -147,10 +234,12 @@ const VOICE_HUE: Record<InstrumentId, NeonHue> = {
 function NeonKey({
   id,
   label,
+  title,
   hue,
   on,
   disabled,
   pulse,
+  extraClass,
   onClick,
   onPointerDown,
   onPointerMove,
@@ -160,10 +249,12 @@ function NeonKey({
 }: {
   id?: string;
   label: string;
+  title?: string;
   hue: NeonHue;
   on?: boolean;
   disabled?: boolean;
   pulse?: boolean;
+  extraClass?: string;
   onClick?: () => void;
   onPointerDown?: (event: React.PointerEvent<HTMLButtonElement>) => void;
   onPointerMove?: (event: React.PointerEvent<HTMLButtonElement>) => void;
@@ -176,6 +267,7 @@ function NeonKey({
       type="button"
       data-testid={id}
       aria-label={label}
+      title={title ?? label}
       aria-pressed={on}
       disabled={disabled}
       onClick={onClick}
@@ -183,17 +275,32 @@ function NeonKey({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
-      className={`neon-key neon-${hue}${on ? " is-on" : ""}${pulse ? " is-empty" : ""}`}
+      className={`neon-key neon-${hue}${on ? " is-on" : ""}${pulse ? " is-empty" : ""}${extraClass ? ` ${extraClass}` : ""}`}
     >
       {children}
     </button>
   );
 }
 
-function VoiceIcon({ id }: { id: InstrumentId }) {
-  const name =
-    id === "mallet" ? "hammer" : id === "air" ? "flute" : id === "bell" ? "bell" : id === "string" ? "violin" : "wine-glass";
-  return <Xero name={name} />;
+function supportsElementFullscreen(): boolean {
+  if (typeof document === "undefined") return false;
+  const doc = document as Document & { fullscreenEnabled?: boolean; webkitFullscreenEnabled?: boolean };
+  const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+  return Boolean((doc.fullscreenEnabled && el.requestFullscreen) || (doc.webkitFullscreenEnabled && el.webkitRequestFullscreen));
+}
+
+function clearPairQuery(): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("control") || url.searchParams.has("listen")) {
+      url.searchParams.delete("control");
+      url.searchParams.delete("listen");
+      window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    }
+  } catch {
+    /* ignore restricted history contexts */
+  }
 }
 
 export function InstrumentApp() {
@@ -201,88 +308,100 @@ export function InstrumentApp() {
   const lightRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const noteRef = useRef<HTMLDivElement>(null);
   const [specs, setSpecs] = useState<ProbeSpec[]>([]);
+  const [pinnedFlags, setPinnedFlags] = useState<boolean[]>([]);
   const [merge, setMerge] = useState<MergeCount>(1);
   const [detail, setDetail] = useState(6);
   const [slot, setSlot] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [role, setRole] = useState<Role>("solo");
+  const [role, setRole] = useState<PairRole>("solo");
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState("");
   const [linked, setLinked] = useState(false);
   const [linkPhase, setLinkPhase] = useState<"off" | "connecting" | "connected">("off");
   const [pairNote, setPairNote] = useState(false);
   const [linkError, setLinkError] = useState("");
+  const [signalWarn, setSignalWarn] = useState("");
   const [fsOn, setFsOn] = useState(false);
+  const [canFs, setCanFs] = useState(false);
+  const [handheld, setHandheld] = useState(false);
+  const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [gyroState, setGyroState] = useState<GyroState>("unavailable");
+  const [tiltNotice, setTiltNotice] = useState("");
   const [booted, setBooted] = useState(false);
   const [qr, setQr] = useState("");
   const [codeOpen, setCodeOpen] = useState(false);
   const [listenUrl, setListenUrl] = useState("");
   const [driving, setDriving] = useState(false);
-  const [coach, setCoach] = useState(false);
   const [muted, setMuted] = useState(false);
   const [spinLocked, setSpinLocked] = useState(false);
   const [pairOpen, setPairOpen] = useState(false);
   const [voiceMenu, setVoiceMenu] = useState<{ index: number; x: number; y: number } | null>(null);
   const [voicePick, setVoicePick] = useState<InstrumentId | null>(null);
-  const [volPop, setVolPop] = useState<{ index: number; x: number; y: number } | null>(null);
+  const [volPop, setVolPop] = useState<{ index: number; x: number; y: number; below: boolean } | null>(null);
   const volHold = useRef(false);
   const volTimer = useRef<number | null>(null);
   const menuDrag = useRef<{ index: number; x: number; y: number; pulled: boolean } | null>(null);
   const muteRef = useRef(false);
   const spinLockRef = useRef(false);
   const handheldRef = useRef(false);
-  const unlockRef = useRef<() => void>(() => {});
+  const voicePickRef = useRef<InstrumentId | null>(null);
+  const unlockRef = useRef<(askMotion?: boolean) => void>(() => {});
   const [quiet, setQuiet] = useState(false);
   const quietRef = useRef(false);
   const joinedRef = useRef(false);
-  const dismissCoachRef = useRef<() => void>(() => {});
 
   const specsRef = useRef(specs);
   const mergeRef = useRef(merge);
   const detailRef = useRef(6);
   const slotRef = useRef(0);
-  const roleRef = useRef(role);
+  const roleRef = useRef<PairRole>(role);
   specsRef.current = specs;
   mergeRef.current = merge;
   detailRef.current = detail;
   slotRef.current = slot;
   roleRef.current = role;
-  dismissCoachRef.current = () => {
-    setCoach(false);
-    try {
-      sessionStorage.setItem("torus-coach-v2", "1");
-    } catch {
-      /* private mode */
-    }
+  voicePickRef.current = voicePick;
+
+  const openVolAt = (index: number, rect: DOMRect) => {
+    const x = Math.min(window.innerWidth - 30, Math.max(30, rect.left + rect.width / 2));
+    const below = rect.top < 176;
+    const y = below ? Math.min(window.innerHeight - 170, rect.bottom) : rect.top;
+    setVolPop({ index, x, y, below });
   };
 
   useEffect(() => {
     try {
       localStorage.removeItem(SPEC_KEY);
+      const savedMerge = Number(localStorage.getItem(MERGE_KEY));
+      if (savedMerge) setMerge(clampMerge(savedMerge));
+      const savedDetail = Number(localStorage.getItem(DETAIL_KEY));
+      if (savedDetail) setDetail(clampDetail(savedDetail));
     } catch {
       /* private mode */
     }
-    const savedMerge = Number(localStorage.getItem(MERGE_KEY));
-    if (savedMerge) setMerge(clampMerge(savedMerge));
-    const savedDetail = Number(localStorage.getItem(DETAIL_KEY));
-    if (savedDetail) setDetail(clampDetail(savedDetail));
     const params = new URLSearchParams(window.location.search);
-    const control = (params.get("control") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const listen = (params.get("listen") || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const coarse = isPhoneLayout({
+    const control = normalizePairCode(params.get("control") || "");
+    const listen = normalizePairCode(params.get("listen") || "");
+    const phone = isPhoneLayout({
       coarse: window.matchMedia("(pointer: coarse)").matches,
       maxTouchPoints: navigator.maxTouchPoints || 0,
       width: window.innerWidth,
       height: window.innerHeight,
     });
-    if (control.length >= 4) {
-      setCode(control.slice(0, 4));
+    handheldRef.current = phone;
+    setHandheld(phone);
+    setOrientation(orientationMode(window.innerWidth, window.innerHeight));
+    setCanFs(supportsElementFullscreen());
+    if (control.length === 4) {
+      setCode(control);
+      setDraft(control);
       setRole("hand");
       setDriving(true);
-    } else if (listen.length >= 4) {
-      setCode(listen.slice(0, 4));
+    } else if (listen.length === 4) {
+      setCode(listen);
+      setDraft(listen);
       setRole("ear");
-    } else if (!coarse) {
+    } else if (!phone) {
       setCode(makeCode());
       setRole("stage");
     } else {
@@ -297,45 +416,41 @@ export function InstrumentApp() {
         webkitCurrentFullScreenElement?: Element | null;
       };
       setFsOn(fullscreenActive(doc));
-      handheldRef.current = isPhoneLayout({
+      const phone = isPhoneLayout({
         coarse: window.matchMedia("(pointer: coarse)").matches,
         maxTouchPoints: navigator.maxTouchPoints || 0,
         width: window.innerWidth,
         height: window.innerHeight,
       });
-    };
-    const enterFullscreen = () => {
-      if (!handheldRef.current) return;
-      const doc = document as Document & {
-        webkitFullscreenElement?: Element | null;
-        webkitCurrentFullScreenElement?: Element | null;
-      };
-      if (fullscreenActive(doc)) return;
-      const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
-      try {
-        if (el.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
-        else el.webkitRequestFullscreen?.();
-      } catch {
-        /* the browser kept the address bar */
-      }
+      handheldRef.current = phone;
+      setHandheld(phone);
+      setOrientation(orientationMode(window.innerWidth, window.innerHeight));
     };
     sync();
     window.addEventListener("resize", sync);
     window.addEventListener("orientationchange", sync);
     document.addEventListener("fullscreenchange", sync);
     document.addEventListener("webkitfullscreenchange", sync);
-    window.addEventListener("pointerdown", enterFullscreen, true);
     return () => {
       window.removeEventListener("resize", sync);
       window.removeEventListener("orientationchange", sync);
       document.removeEventListener("fullscreenchange", sync);
       document.removeEventListener("webkitfullscreenchange", sync);
-      window.removeEventListener("pointerdown", enterFullscreen, true);
     };
   }, []);
 
   useEffect(() => {
-    if (role !== "stage" || code.length < 4) return;
+    if (!tiltNotice) return;
+    const id = window.setTimeout(() => setTiltNotice(""), 4200);
+    return () => window.clearTimeout(id);
+  }, [tiltNotice]);
+
+  useEffect(() => {
+    if (role !== "stage" || code.length < 4) {
+      setQr("");
+      setListenUrl("");
+      return;
+    }
     const controlUrl = `${window.location.origin}${window.location.pathname}?control=${code}`;
     const earUrl = `${window.location.origin}${window.location.pathname}?listen=${code}`;
     setListenUrl(earUrl);
@@ -351,58 +466,87 @@ export function InstrumentApp() {
     if (!booted || joinedRef.current) return;
     if (role === "solo" || code.length < 4) return;
     joinedRef.current = true;
-    const hook = window.__torus as (TorusHandle & { connect?: (c: string, n: string) => void }) | undefined;
-    const name = role === "stage" ? "stage" : role === "ear" ? "ear" : "hand";
-    hook?.connect?.(code, name);
+    void window.__torus?.connect?.(code, role);
   }, [booted, role, code]);
 
   useEffect(() => {
-    localStorage.setItem(SPEC_KEY, JSON.stringify(specs));
+    try {
+      localStorage.setItem(SPEC_KEY, JSON.stringify(specs));
+    } catch {
+      /* private mode */
+    }
   }, [specs]);
 
   useEffect(() => {
     if (!pairNote) return;
-    const id = window.setTimeout(() => setPairNote(false), 4200);
+    const id = window.setTimeout(() => setPairNote(false), 3800);
     return () => window.clearTimeout(id);
   }, [pairNote]);
 
   useEffect(() => {
-    localStorage.setItem(MERGE_KEY, String(merge));
+    try {
+      localStorage.setItem(MERGE_KEY, String(merge));
+    } catch {
+      /* private mode */
+    }
   }, [merge]);
 
   useEffect(() => {
-    localStorage.setItem(DETAIL_KEY, String(detail));
+    try {
+      localStorage.setItem(DETAIL_KEY, String(detail));
+    } catch {
+      /* private mode */
+    }
   }, [detail]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
+    const currentHome = () => homePoseForViewport(window.innerWidth, window.innerHeight);
+    let home = currentHome();
+    let lastPortrait = orientationMode(window.innerWidth, window.innerHeight) === "portrait";
+    let userTurned = false;
+
     const shelves: ShelfSpot[] = [0, 1, 2].map((i) => defaultShelf(i));
     const bodies: ProbeBody[] = specsRef.current.map((_, i) => ({
-      u: Math.PI / 2 + (i - 1) * 0.62,
-      v: Math.PI / 2,
+      ...topSpawnUv(home, i),
       vu: 0,
       vv: 0,
     }));
     const parked: (Vec3 | null)[] = bodies.map(() => null);
     const stuckNotes: number[][] = bodies.map(() => []);
     const drive: Drive = { screenX: 0, screenY: 0 };
-    const HOME_YAW = 0.62;
-    const HOME_PITCH = 0.92;
-    const orbit: TorusPose & { roll: number } = { yaw: HOME_YAW, pitch: HOME_PITCH, vy: 0, vp: 0, roll: 0 };
-    const spin: TorusPose = { yaw: HOME_YAW, pitch: HOME_PITCH, vy: 0, vp: 0 };
+    const orbit: TorusPose & { roll: number } = {
+      yaw: home.yaw,
+      pitch: home.pitch,
+      vy: 0,
+      vp: 0,
+      roll: home.roll,
+    };
+    const spin: TorusPose = { yaw: home.yaw, pitch: home.pitch, vy: 0, vp: 0 };
+    let userRoll = home.roll;
     let lift = 0;
-    const gyroOff = { yaw: 0, pitch: 0 };
+    let zoomTarget: number | null = null;
+    let holdZoomDir: -1 | 0 | 1 = 0;
+    const gyroOff = { yaw: 0, pitch: 0, roll: 0 };
+    const gyro = {
+      live: false,
+      target: { yaw: 0, pitch: 0, roll: 0 },
+    };
+    let neutralGravity: Vec3 = deviceGravity(LEVEL_TOWARD, 0, 0, 1);
+    let lastRawGravity: Vec3 | null = null;
+    const defaultDown: Vec3 = { x: 0, y: -GRAVITY_MAG, z: 0 };
+    const targetGravity: Vec3 = { ...defaultDown };
+    const liveGravity: Vec3 = { ...defaultDown };
+
     const heldSpin = { vy: 0, vp: 0 };
     const flickTrail: { t: number; dx: number; dy: number }[] = [];
     let homing = false;
     let orbiting = false;
     const keys = { x: 0, y: 0 };
-    const gyro = { live: false, target: { yaw: 0, pitch: 0 } };
     const external = { x: 0, y: 0 };
-    let insert = 1;
-    let target = 1;
+    const insert = 1;
     let held: number | null = null;
     let last = performance.now();
     let lastSend = 0;
@@ -411,15 +555,31 @@ export function InstrumentApp() {
     const audio = new SpatialEngine();
     let view: TorusView | null = null;
     let cavity: CavityWorld | null = null;
-    let room: { broadcast: (data: unknown) => void; close: () => void } | null = null;
+    let room: RoomClient | null = null;
+    let connectSeq = 0;
+    let signalingOk = false;
+    let probeTimer: number | null = null;
+    let timeoutTimer: number | null = null;
+    let seatTimer: number | null = null;
+    let latestPeers: RoomPeer[] = [];
+    const lastHeardByPeer = new Map<string, number>();
+    const lastStateByPeer = new Map<string, number>();
     const remote: { state: WireState | null; at: number; from: string } = { state: null, at: 0, from: "" };
     let selfId = "";
     const seatRef = { current: "" };
     const drivingRef = { current: roleRef.current === "hand" };
     const notes: number[][] = [];
-    let armed = false;
     let dragLocal: Vec3 | null = null;
     let extracting = false;
+    let lastPinnedSig = "";
+
+    const syncPinned = () => {
+      const flags = parked.map((p) => p !== null);
+      const sig = flags.map((f) => (f ? "1" : "0")).join("");
+      if (sig === lastPinnedSig) return;
+      lastPinnedSig = sig;
+      setPinnedFlags(flags);
+    };
 
     const applySpecs = (next: ProbeSpec[]) => {
       specsRef.current = next;
@@ -439,118 +599,280 @@ export function InstrumentApp() {
       const shown = composePose(spin, gyroOff);
       orbit.yaw = shown.yaw;
       orbit.pitch = shown.pitch;
+      orbit.roll = wrapPi(userRoll + gyroOff.roll);
       orbit.vy = spin.vy;
       orbit.vp = spin.vp;
     };
 
+    const orientCtor =
+      typeof DeviceOrientationEvent !== "undefined"
+        ? (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> })
+        : undefined;
+    const motionCtor =
+      typeof DeviceMotionEvent !== "undefined"
+        ? (DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> })
+        : undefined;
+    const needsMotionPerm = typeof orientCtor?.requestPermission === "function";
+    const sensorSupported = needsMotionPerm || "ondeviceorientation" in window;
+    let gyroEnabled = true;
+    let gyroStateLocal: GyroState = "unavailable";
+    let permGranted = !needsMotionPerm;
+    let permInFlight = false;
     let orientOn = false;
+    let lastRelOrientAt = 0;
     let lastOrientAt = 0;
-    const onOrient = (event: DeviceOrientationEvent) => {
-      if (!handheldRef.current) return;
+
+    const updateGyroState = (next: GyroState) => {
+      if (gyroStateLocal === next) return;
+      gyroStateLocal = next;
+      setGyroState(next);
+    };
+
+    const takeOrient = (beta: number, gamma: number, angle: number, immediate = false) => {
+      if (!Number.isFinite(beta) || !Number.isFinite(gamma)) return;
+      const raw = deviceGravity(beta, gamma, angle, GRAVITY_MAG);
+      lastRawGravity = raw;
+      targetGravity.x = raw.x;
+      targetGravity.y = raw.y;
+      targetGravity.z = raw.z;
+      const tracking = roleRef.current === "hand" && drivingRef.current;
+      const offset = gravityToTiltOffset(
+        raw,
+        neutralGravity,
+        tracking
+          ? { yawGain: 1.15, pitchGain: 1.15, rollGain: 0.72, maxAngle: 1.45 }
+          : { yawGain: 0.52, pitchGain: 0.62, rollGain: 0.34, maxAngle: 0.75 },
+      );
+      gyro.target.yaw = offset.yaw;
+      gyro.target.pitch = offset.pitch;
+      gyro.target.roll = offset.roll;
+      gyro.live = true;
+      if (immediate) {
+        gyroEnabled = true;
+        if (gyroStateLocal !== "on") updateGyroState("on");
+        const snap = 0.62;
+        gyroOff.yaw = wrapPi(gyroOff.yaw + angDiff(offset.yaw, gyroOff.yaw) * snap);
+        gyroOff.pitch = wrapPi(gyroOff.pitch + angDiff(offset.pitch, gyroOff.pitch) * snap);
+        gyroOff.roll = wrapPi(gyroOff.roll + angDiff(offset.roll, gyroOff.roll) * snap);
+        liveGravity.x += (raw.x - liveGravity.x) * snap;
+        liveGravity.y += (raw.y - liveGravity.y) * snap;
+        liveGravity.z += (raw.z - liveGravity.z) * snap;
+        showSpin();
+        view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
+        cavity?.setPose(orbit, liveGravity);
+      }
+    };
+
+    const onOrientRelative = (event: DeviceOrientationEvent) => {
+      if (!handheldRef.current || !gyroEnabled) return;
       if (event.beta == null || event.gamma == null) return;
-      lastOrientAt = performance.now();
+      const now = performance.now();
+      lastRelOrientAt = now;
+      lastOrientAt = now;
       const angle = heldAngle(screen.orientation?.angle, window.innerWidth, window.innerHeight);
       takeOrient(event.beta, event.gamma, angle);
     };
+
+    const onOrientAbsolute = (event: DeviceOrientationEvent) => {
+      if (!handheldRef.current || !gyroEnabled) return;
+      const now = performance.now();
+      if (now - lastRelOrientAt < 250) return;
+      if (event.beta == null || event.gamma == null) return;
+      lastOrientAt = now;
+      const angle = heldAngle(screen.orientation?.angle, window.innerWidth, window.innerHeight);
+      takeOrient(event.beta, event.gamma, angle);
+    };
+
+    const isAppleTouch =
+      typeof navigator !== "undefined" &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1));
+
     const onMotion = (event: DeviceMotionEvent) => {
-      if (!handheldRef.current) return;
-      if (performance.now() - lastOrientAt < 200) return;
-      const gravity = event.accelerationIncludingGravity;
-      if (!gravity || gravity.x == null || gravity.y == null || gravity.z == null) return;
-      const beta = (Math.atan2(gravity.y, gravity.z) * 180) / Math.PI;
-      const gamma = (Math.atan2(-gravity.x, Math.hypot(gravity.y, gravity.z)) * 180) / Math.PI;
+      if (!handheldRef.current || !gyroEnabled) return;
+      if (performance.now() - lastOrientAt < 250) return;
+      const g = event.accelerationIncludingGravity;
+      if (!g || g.x == null || g.y == null || g.z == null) return;
+      // W3C accelerometers report upward reaction force (+g), whereas iOS Safari historically negates it.
+      const sign = isAppleTouch ? -1 : 1;
+      const gx = g.x * sign;
+      const gy = g.y * sign;
+      const gz = g.z * sign;
+      const beta = (Math.atan2(gy, gz) * 180) / Math.PI;
+      const gamma = (Math.atan2(-gx, Math.hypot(gy, gz)) * 180) / Math.PI;
       const angle = heldAngle(screen.orientation?.angle, window.innerWidth, window.innerHeight);
       takeOrient(beta, gamma, angle);
     };
+
+    const stopOrient = () => {
+      if (!orientOn) return;
+      orientOn = false;
+      window.removeEventListener("deviceorientation", onOrientRelative);
+      window.removeEventListener("deviceorientationabsolute", onOrientAbsolute as EventListener, true);
+      window.removeEventListener("devicemotion", onMotion);
+    };
+
     const listenOrient = () => {
-      if (orientOn) return;
+      if (orientOn || !sensorSupported) return;
       orientOn = true;
-      window.addEventListener("deviceorientationabsolute", onOrient as EventListener, true);
-      window.addEventListener("deviceorientation", onOrient);
+      window.addEventListener("deviceorientation", onOrientRelative);
+      window.addEventListener("deviceorientationabsolute", onOrientAbsolute as EventListener, true);
       window.addEventListener("devicemotion", onMotion);
     };
 
-    const seekLevel = (pull: number) => {
-      const tracking = roleRef.current === "hand" && drivingRef.current;
-      if (tracking) {
-        gyroOff.yaw = gyro.target.yaw;
-        gyroOff.pitch = gyro.target.pitch;
-      } else {
-        gyroOff.yaw = wrapPi(gyroOff.yaw + angDiff(gyro.target.yaw, gyroOff.yaw) * pull);
-        gyroOff.pitch = wrapPi(gyroOff.pitch + angDiff(gyro.target.pitch, gyroOff.pitch) * pull);
-      }
-      if (orbiting || spinLockRef.current) return;
-      const home = tracking ? 1 : pull;
-      spin.yaw = wrapPi(spin.yaw + angDiff(HOME_YAW, spin.yaw) * home);
-      spin.pitch = wrapPi(spin.pitch + angDiff(HOME_PITCH, spin.pitch) * home);
-      if (!tracking) {
-        spin.vy *= 1 - pull;
-        spin.vp *= 1 - pull;
-      }
-    };
-
-    const takeOrient = (beta: number, gamma: number, angle: number) => {
-      const tilt = levelOffset(beta, gamma, angle);
-      gyro.target.yaw = tilt.yaw;
-      gyro.target.pitch = tilt.pitch;
-      gyro.live = true;
-      seekLevel(0.62);
-      showSpin();
-      view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
-    };
-
-    const unlock = () => {
-      void audio.unlock();
-      const orientCtor = DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<string>;
-      };
-      const motionCtor = DeviceMotionEvent as unknown as {
-        requestPermission?: () => Promise<string>;
-      };
-      if (armed) {
+    const initHandheld = isPhoneLayout({
+      coarse: window.matchMedia("(pointer: coarse)").matches,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    if (initHandheld) {
+      handheldRef.current = true;
+      if (needsMotionPerm) {
+        updateGyroState("prompt");
+      } else if (sensorSupported) {
+        updateGyroState("on");
         listenOrient();
-        return;
       }
-      armed = true;
-      const asks: Promise<string>[] = [];
-      if (typeof orientCtor.requestPermission === "function") asks.push(orientCtor.requestPermission());
-      if (typeof motionCtor.requestPermission === "function") asks.push(motionCtor.requestPermission());
-      listenOrient();
-      if (asks.length) {
-        void Promise.all(asks)
-          .then((states) => {
-            if (states.some((state) => state === "denied")) {
-              window.removeEventListener("deviceorientation", onOrient);
-              window.removeEventListener("deviceorientationabsolute", onOrient as EventListener, true);
-              window.removeEventListener("devicemotion", onMotion);
-              orientOn = false;
-            }
-          })
-          .catch(() => undefined);
-      }
-    };
-    unlockRef.current = unlock;
-
-    if (handheldRef.current) {
-      const ctor = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
-      if (typeof ctor.requestPermission !== "function") listenOrient();
     }
 
+    const unlock = (askMotion = false, explicit = false) => {
+      void audio.unlock();
+      if (!sensorSupported) return;
+      if (!needsMotionPerm) {
+        if (handheldRef.current && gyroEnabled) {
+          listenOrient();
+          updateGyroState("on");
+        }
+        return;
+      }
+      if (permGranted) {
+        if (gyroEnabled) {
+          listenOrient();
+          updateGyroState("on");
+        }
+        return;
+      }
+      if (!askMotion || permInFlight || !handheldRef.current) return;
+      permInFlight = true;
+      const asks: Promise<string>[] = [];
+      try {
+        if (orientCtor?.requestPermission) asks.push(orientCtor.requestPermission());
+        if (motionCtor?.requestPermission) asks.push(motionCtor.requestPermission());
+      } catch {
+        permInFlight = false;
+        return;
+      }
+      if (!asks.length) {
+        permInFlight = false;
+        return;
+      }
+      void Promise.allSettled(asks).then((results) => {
+        permInFlight = false;
+        if (disposed) return;
+        const states = results
+          .filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled")
+          .map((r) => r.value);
+        if (states.includes("granted")) {
+          permGranted = true;
+          gyroEnabled = true;
+          setTiltNotice("");
+          listenOrient();
+          updateGyroState("on");
+        } else if (states.includes("denied")) {
+          gyroEnabled = false;
+          stopOrient();
+          updateGyroState("denied");
+          if (explicit) setTiltNotice("Motion access is turned off in your browser settings.");
+        }
+        // If rejected without a decision (e.g. gesture type not accepted by iOS), stay in "prompt".
+      });
+    };
+    unlockRef.current = (askMotion = false) => unlock(askMotion, false);
+
+    const toggleGyro = () => {
+      void audio.unlock();
+      if (!sensorSupported) return;
+      if (needsMotionPerm && !permGranted) {
+        unlock(true, true);
+        return;
+      }
+      gyroEnabled = !gyroEnabled;
+      if (gyroEnabled) {
+        if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
+        listenOrient();
+        updateGyroState("on");
+      } else {
+        stopOrient();
+        gyro.live = false;
+        gyro.target.yaw = 0;
+        gyro.target.pitch = 0;
+        gyro.target.roll = 0;
+        targetGravity.x = defaultDown.x;
+        targetGravity.y = defaultDown.y;
+        targetGravity.z = defaultDown.z;
+        updateGyroState("off");
+      }
+    };
+
+    const recenter = () => {
+      void audio.unlock();
+      home = currentHome();
+      if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
+      gyro.target.yaw = 0;
+      gyro.target.pitch = 0;
+      gyro.target.roll = 0;
+      userTurned = false;
+      orbiting = false;
+      homing = true;
+      spin.vy = 0;
+      spin.vp = 0;
+      if (view) zoomTarget = view.fitDistance(home);
+    };
+
     const onKey = (event: KeyboardEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("input, textarea")) return;
-      const down = event.type === "keydown";
+      if (event.key === "Escape") {
+        setInfoOpen(false);
+        setCodeOpen(false);
+        setPairOpen(false);
+        setVoiceMenu(null);
+        setVolPop(null);
+        return;
+      }
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl?.closest("input, textarea")) return;
+      const downKey = event.type === "keydown";
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-        if (!down) return;
+        if (!downKey) return;
         event.preventDefault();
         const next = scaleSpin(spin.vy, spin.vp, event.key === "ArrowRight" ? 1.01 : 0.99);
         spin.vy = next.vy;
         spin.vp = next.vp;
+        userTurned = true;
         return;
       }
-      if (event.key === "ArrowUp") keys.y = down ? 1 : keys.y > 0 ? 0 : keys.y;
-      if (event.key === "ArrowDown") keys.y = down ? -1 : keys.y < 0 ? 0 : keys.y;
-      if (down && (event.key === "Delete" || event.key === "Backspace")) {
+      if (event.key === "+" || event.key === "=") {
+        if (!downKey) return;
+        event.preventDefault();
+        zoomTarget = null;
+        view?.zoomBy(0.24);
+        return;
+      }
+      if (event.key === "-" || event.key === "_") {
+        if (!downKey) return;
+        event.preventDefault();
+        zoomTarget = null;
+        view?.zoomBy(-0.24);
+        return;
+      }
+      if (event.key === "0" && downKey) {
+        event.preventDefault();
+        recenter();
+        return;
+      }
+      if (event.key === "ArrowUp") keys.y = downKey ? 1 : keys.y > 0 ? 0 : keys.y;
+      if (event.key === "ArrowDown") keys.y = downKey ? -1 : keys.y < 0 ? 0 : keys.y;
+      if (downKey && (event.key === "Delete" || event.key === "Backspace")) {
         event.preventDefault();
         const index = slotRef.current;
         if (specsRef.current[index]) removeAt(index);
@@ -568,14 +890,356 @@ export function InstrumentApp() {
       }
     };
 
+    const linkedRef = { current: false };
+    let handCount = 0;
+    let dropTimer: number | null = null;
+    let mutedByDrop = false;
+    let muteFade = 0.22;
+
+    const clearLinkTimers = () => {
+      if (probeTimer !== null) {
+        window.clearTimeout(probeTimer);
+        probeTimer = null;
+      }
+      if (timeoutTimer !== null) {
+        window.clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (seatTimer !== null) {
+        window.clearInterval(seatTimer);
+        seatTimer = null;
+      }
+      if (dropTimer !== null) {
+        window.clearTimeout(dropTimer);
+        dropTimer = null;
+      }
+    };
+
+    const silenceForDrop = () => {
+      if (muteRef.current) return;
+      muteFade = 0.55;
+      muteRef.current = true;
+      mutedByDrop = true;
+      setMuted(true);
+    };
+
+    const resumeAfterDrop = () => {
+      if (!mutedByDrop) return;
+      mutedByDrop = false;
+      muteFade = 0.4;
+      muteRef.current = false;
+      setMuted(false);
+    };
+
+    const resetLinkState = () => {
+      clearLinkTimers();
+      signalingOk = false;
+      latestPeers = [];
+      lastHeardByPeer.clear();
+      lastStateByPeer.clear();
+      seatRef.current = "";
+      remote.state = null;
+      remote.at = 0;
+      remote.from = "";
+      handCount = 0;
+      linkedRef.current = false;
+      resumeAfterDrop();
+      setLinked(false);
+    };
+
+    const sendSeat = (client: RoomClient, seatId: string) => {
+      const payload = { kind: "seat", id: seatId };
+      client.send?.(payload);
+      client.broadcast(payload);
+    };
+
+    const syncLinked = (n: number, name: PairRole) => {
+      handCount = n;
+      if (n > 0) {
+        if (dropTimer !== null) {
+          window.clearTimeout(dropTimer);
+          dropTimer = null;
+          resumeAfterDrop();
+        }
+        if (timeoutTimer !== null) {
+          window.clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        const was = linkedRef.current;
+        linkedRef.current = true;
+        setLinked(true);
+        setLinkPhase("connected");
+        setLinkError("");
+        setSignalWarn("");
+        if (!was) {
+          setCodeOpen(false);
+          setPairOpen(false);
+          setPairNote(true);
+          resumeAfterDrop();
+        }
+        return;
+      }
+      if (!linkedRef.current || dropTimer !== null) return;
+      if (name === "stage") silenceForDrop();
+      remote.at = 0;
+      spin.vy = 0;
+      spin.vp = 0;
+      dropTimer = window.setTimeout(() => {
+        dropTimer = null;
+        if (handCount > 0) {
+          resumeAfterDrop();
+          return;
+        }
+        linkedRef.current = false;
+        setLinked(false);
+        setLinkPhase("off");
+        setPairNote(false);
+        remote.state = null;
+        remote.at = 0;
+        orbiting = false;
+        homing = true;
+        spin.vy = 0;
+        spin.vp = 0;
+        orbit.vy = 0;
+        orbit.vp = 0;
+        document.body.style.cursor = "";
+        if (name === "stage") {
+          setCodeOpen(true);
+        } else {
+          setLinkError("Connection dropped. Tap Retry, pick another code, or play solo here.");
+        }
+      }, 1500);
+    };
+
+    const evaluatePeersNow = (client: RoomClient, name: PairRole, now: number, challengerId?: string) => {
+      const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, now);
+      if (name === "stage") {
+        const nextSeat = selectDriverSeat(seatRef.current, summary.liveIds, lastStateByPeer, now, challengerId);
+        const seatChanged = nextSeat !== seatRef.current;
+        seatRef.current = nextSeat;
+        if (seatChanged || (summary.liveIds.length > 0 && !challengerId)) {
+          sendSeat(client, nextSeat);
+        }
+        syncLinked(summary.liveIds.length, name);
+        if (summary.liveIds.length === 0) {
+          if (summary.pending) setLinkPhase("connecting");
+          else if (!linkedRef.current) setLinkPhase("off");
+          if (summary.blocked) {
+            setSignalWarn("A phone reached the room but WebRTC was blocked. Try the same Wi-Fi.");
+          }
+        }
+      } else {
+        syncLinked(summary.liveIds.length, name);
+        if (summary.liveIds.length === 0) {
+          if (summary.blocked) {
+            setLinkPhase("off");
+            setLinkError("Blocked by network firewall (WebRTC). Put both devices on the same Wi-Fi and retry.");
+          } else if (summary.pending && !linkedRef.current) {
+            setLinkPhase("connecting");
+          }
+        }
+      }
+    };
+
+    const disconnect = () => {
+      connectSeq += 1;
+      room?.close();
+      room = null;
+      resetLinkState();
+      drivingRef.current = false;
+      roleRef.current = "solo";
+      joinedRef.current = false;
+      clearPairQuery();
+      setRole("solo");
+      setDriving(false);
+      setCode("");
+      setLinkPhase("off");
+      setPairNote(false);
+      setLinkError("");
+      setSignalWarn("");
+      setPairOpen(false);
+      setCodeOpen(false);
+    };
+
+    const probeSignaling = async (roomCode: string, peerId: string, name: PairRole, seq: number) => {
+      if (disposed || seq !== connectSeq || signalingOk) return;
+      let status: number | null = null;
+      try {
+        const params = new URLSearchParams({
+          room: `mt-${roomCode}`,
+          peer: peerId,
+          name,
+          since: "0",
+        });
+        const res = await fetch(`/api/rtc?${params}`, { cache: "no-store" });
+        status = res.status;
+      } catch {
+        status = null;
+      }
+      if (disposed || seq !== connectSeq || signalingOk) return;
+      const verdict = classifySignalingStatus(status);
+      if (verdict.ok) {
+        signalingOk = true;
+        setSignalWarn("");
+        return;
+      }
+      if (name === "stage") {
+        setSignalWarn(verdict.message);
+      } else {
+        setLinkPhase("off");
+        setPairNote(false);
+        setLinkError(verdict.message);
+      }
+    };
+
+    const connect = async (rawCode: string, name: PairRole) => {
+      const roomCode = normalizePairCode(rawCode);
+      if (roomCode.length < 4 || name === "solo") return;
+      const seq = ++connectSeq;
+      room?.close();
+      room = null;
+      resetLinkState();
+      roleRef.current = name;
+      drivingRef.current = name === "hand";
+      setLinkError("");
+      setSignalWarn("");
+      setPairNote(false);
+      if (name === "hand" || name === "ear") setLinkPhase("connecting");
+      else setLinkPhase("off");
+
+      try {
+        const mod = (await import("@/lib/multiplayer")) as {
+          P2PRoom: new (opts: {
+            room: string;
+            selfId: string;
+            name: string;
+            onConnected?: () => void;
+            onPeersChanged?: (peers: RoomPeer[]) => void;
+            onMessage?: (from: string, data: unknown) => void;
+          }) => RoomClient;
+        };
+        if (disposed || seq !== connectSeq) return;
+        selfId = `p${Math.random().toString(36).slice(2, 12)}`;
+        const next = new mod.P2PRoom({
+          room: `mt-${roomCode}`,
+          selfId,
+          name,
+          onConnected: () => {
+            if (disposed || seq !== connectSeq) return;
+            signalingOk = true;
+            setSignalWarn("");
+          },
+          onPeersChanged: (peers) => {
+            if (disposed || seq !== connectSeq) return;
+            latestPeers = peers;
+            const alive = new Set(peers.map((p) => p.id));
+            for (const id of [...lastHeardByPeer.keys()]) {
+              if (!alive.has(id)) {
+                lastHeardByPeer.delete(id);
+                lastStateByPeer.delete(id);
+              }
+            }
+            evaluatePeersNow(next, name, performance.now());
+          },
+          onMessage: (from, data) => {
+            if (disposed || seq !== connectSeq) return;
+            const now = performance.now();
+            lastHeardByPeer.set(from, now);
+            if (!latestPeers.some((peer) => peer.id === from)) {
+              latestPeers = [
+                ...latestPeers,
+                { id: from, name: name === "stage" ? "hand" : "stage", connectionState: "connecting" },
+              ];
+            }
+            if (isAckMessage(data)) {
+              evaluatePeersNow(next, name, now);
+              return;
+            }
+            if (data && typeof data === "object" && (data as { kind?: unknown }).kind === "seat") {
+              const id = String((data as { id?: unknown }).id ?? "");
+              seatRef.current = id;
+              if (name === "hand") {
+                const mine = id === "" || id === selfId;
+                drivingRef.current = mine;
+                setDriving(mine);
+              }
+              evaluatePeersNow(next, name, now);
+              return;
+            }
+            const state = decodeState(data);
+            if (!state) return;
+            lastStateByPeer.set(from, now);
+            if (name === "stage") {
+              evaluatePeersNow(next, name, now, from);
+            } else {
+              evaluatePeersNow(next, name, now);
+            }
+            if (seatRef.current && from !== seatRef.current) return;
+            remote.state = state;
+            remote.from = from;
+            remote.at = now;
+          },
+        });
+        room = next;
+        probeTimer = window.setTimeout(() => {
+          void probeSignaling(roomCode, selfId, name, seq);
+        }, 2200);
+        if (name === "stage") {
+          seatTimer = window.setInterval(() => {
+            if (disposed || seq !== connectSeq) return;
+            if (seatRef.current && handCount > 0) sendSeat(next, seatRef.current);
+          }, 1200);
+        } else {
+          timeoutTimer = window.setTimeout(() => {
+            if (disposed || seq !== connectSeq || linkedRef.current) return;
+            if (!signalingOk) {
+              void probeSignaling(roomCode, selfId, name, seq);
+              return;
+            }
+            const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, performance.now());
+            setLinkPhase("off");
+            setLinkError(
+              summary.hasTargetRoster
+                ? "Connected to room, but peer link stalled. Put both devices on the same Wi-Fi and retry."
+                : `No screen answered code ${roomCode}. Check the four letters on the other device and retry.`,
+            );
+          }, 12000);
+        }
+        await next.join();
+      } catch {
+        if (disposed || seq !== connectSeq) return;
+        clearLinkTimers();
+        setLinkPhase("off");
+        setPairNote(false);
+        const msg = "Pairing is unavailable in this standalone build. Keep playing solo right here.";
+        if (name === "stage") setSignalWarn(msg);
+        else setLinkError(msg);
+      }
+    };
+
     const frame = (now: number) => {
       if (disposed) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
+      if (holdZoomDir !== 0 && view) {
+        zoomTarget = null;
+        view.zoomBy(holdZoomDir * dt * 1.45);
+      } else if (zoomTarget !== null && view) {
+        const cur = view.distance();
+        const step = cur + (zoomTarget - cur) * (1 - Math.exp(-9.5 * dt));
+        if (Math.abs(step - zoomTarget) < 0.03) {
+          view.setDistance(zoomTarget, Math.abs(zoomTarget - view.fitDistance(home)) > 0.35);
+          zoomTarget = null;
+        } else {
+          view.setDistance(step, true);
+        }
+      }
+
+      const tracking = roleRef.current === "hand" && drivingRef.current;
       const follow =
         (roleRef.current === "stage" || roleRef.current === "ear" || (roleRef.current === "hand" && !drivingRef.current)) &&
         remote.state &&
-        now - remote.at < 1100 &&
+        now - remote.at < 1400 &&
         (!seatRef.current || remote.from === seatRef.current);
       let display: Vec3[] | null = null;
       if (follow && remote.state) {
@@ -584,6 +1248,14 @@ export function InstrumentApp() {
           bodies.push({ u: Math.PI / 2, v: Math.PI / 2, vu: 0, vv: 0 });
         }
         while (bodies.length > wires.length) bodies.pop();
+        while (parked.length < bodies.length) {
+          parked.push(null);
+          stuckNotes.push([]);
+        }
+        while (parked.length > bodies.length) {
+          parked.pop();
+          stuckNotes.pop();
+        }
         wires.forEach((probe, i) => {
           const body = bodies[i];
           if (!body) return;
@@ -592,8 +1264,6 @@ export function InstrumentApp() {
           body.vu = probe.vu;
           body.vv = probe.vv;
         });
-        insert = 1;
-        target = 1;
         if (remote.state.merge !== mergeRef.current) applyMerge(remote.state.merge);
         if (remote.state.detail !== detailRef.current) applyDetail(remote.state.detail);
         const nextSpecs = specsFromWire(remote.state.probes);
@@ -611,7 +1281,9 @@ export function InstrumentApp() {
         spin.vp = remote.state.vp;
         gyroOff.yaw = 0;
         gyroOff.pitch = 0;
+        gyroOff.roll = 0;
         lift = remote.state.lift;
+        userRoll = remote.state.roll;
         orbit.roll = remote.state.roll;
         view?.setLift(lift);
         display = wires.map((probe, i) => {
@@ -626,41 +1298,51 @@ export function InstrumentApp() {
           );
         });
       } else {
+        const tiltEase = 1 - Math.exp(-(tracking ? 12 : 7.5) * dt);
+        const gravEase = 1 - Math.exp(-10 * dt);
+        if (gyro.live && gyroEnabled) {
+          gyroOff.yaw = wrapPi(gyroOff.yaw + angDiff(gyro.target.yaw, gyroOff.yaw) * tiltEase);
+          gyroOff.pitch = wrapPi(gyroOff.pitch + angDiff(gyro.target.pitch, gyroOff.pitch) * tiltEase);
+          gyroOff.roll = wrapPi(gyroOff.roll + angDiff(gyro.target.roll, gyroOff.roll) * tiltEase);
+          const gx = liveGravity.x + (targetGravity.x - liveGravity.x) * gravEase;
+          const gy = liveGravity.y + (targetGravity.y - liveGravity.y) * gravEase;
+          const gz = liveGravity.z + (targetGravity.z - liveGravity.z) * gravEase;
+          const gNorm = normalizeVec3({ x: gx, y: gy, z: gz });
+          liveGravity.x = gNorm.x * GRAVITY_MAG;
+          liveGravity.y = gNorm.y * GRAVITY_MAG;
+          liveGravity.z = gNorm.z * GRAVITY_MAG;
+        } else {
+          gyroOff.yaw *= 1 - tiltEase;
+          gyroOff.pitch *= 1 - tiltEase;
+          gyroOff.roll *= 1 - tiltEase;
+          liveGravity.x += (defaultDown.x - liveGravity.x) * gravEase;
+          liveGravity.y += (defaultDown.y - liveGravity.y) * gravEase;
+          liveGravity.z += (defaultDown.z - liveGravity.z) * gravEase;
+        }
+
         if (orbiting) {
           spin.vy = 0;
           spin.vp = 0;
         } else if (homing) {
-          const ease = 1 - Math.exp(-5 * dt);
-          spin.yaw = wrapPi(spin.yaw + angDiff(HOME_YAW, spin.yaw) * ease);
-          spin.pitch = wrapPi(spin.pitch + angDiff(HOME_PITCH, spin.pitch) * ease);
+          const ease = 1 - Math.exp(-6.5 * dt);
+          spin.yaw = wrapPi(spin.yaw + angDiff(home.yaw, spin.yaw) * ease);
+          spin.pitch = wrapPi(spin.pitch + angDiff(home.pitch, spin.pitch) * ease);
+          userRoll = wrapPi(userRoll + angDiff(home.roll, userRoll) * ease);
           spin.vy = 0;
           spin.vp = 0;
-          gyroOff.yaw *= 1 - ease;
-          gyroOff.pitch *= 1 - ease;
           const angleHome =
-            Math.abs(angDiff(HOME_YAW, spin.yaw)) < 0.01 && Math.abs(angDiff(HOME_PITCH, spin.pitch)) < 0.01;
+            Math.abs(angDiff(home.yaw, spin.yaw)) < 0.01 &&
+            Math.abs(angDiff(home.pitch, spin.pitch)) < 0.01 &&
+            Math.abs(angDiff(home.roll, userRoll)) < 0.01;
           if (angleHome) {
-            spin.yaw = HOME_YAW;
-            spin.pitch = HOME_PITCH;
-            gyroOff.yaw = 0;
-            gyroOff.pitch = 0;
+            spin.yaw = home.yaw;
+            spin.pitch = home.pitch;
+            userRoll = home.roll;
           }
           lift += (0 - lift) * ease;
           if (Math.abs(lift) < 0.01) lift = 0;
           view?.setLift(lift);
-          orbit.roll = wrapPi(orbit.roll + angDiff(0, orbit.roll) * ease);
-          if (Math.abs(orbit.roll) < 0.01) orbit.roll = 0;
-          if (angleHome && lift === 0 && orbit.roll === 0) homing = false;
-        } else if (gyro.live && handheldRef.current && !orbiting) {
-          const ease = 1 - Math.exp(-5 * dt);
-          seekLevel(ease);
-          if (spinLockRef.current) {
-            const stepped = coastPose(spin, dt, true);
-            spin.yaw = stepped.yaw;
-            spin.pitch = stepped.pitch;
-            spin.vy = stepped.vy;
-            spin.vp = stepped.vp;
-          }
+          if (angleHome && lift === 0) homing = false;
         } else {
           const stepped = coastPose(spin, dt, spinLockRef.current);
           spin.yaw = stepped.yaw;
@@ -669,13 +1351,13 @@ export function InstrumentApp() {
           spin.vp = stepped.vp;
         }
         showSpin();
+
         drive.screenX = clamp01(external.x + keys.x);
         drive.screenY = clamp01(external.y + keys.y);
         const specs = specsRef.current;
         while (bodies.length < specs.length) {
           bodies.push({
-            u: Math.PI / 2 + bodies.length * 0.42,
-            v: Math.PI / 2,
+            ...topSpawnUv(orbit, bodies.length),
             vu: 0,
             vv: 0,
           });
@@ -693,7 +1375,7 @@ export function InstrumentApp() {
           cavityAnchor(body.u, body.v, shapeRadius(specs[i]?.shape ?? "sphere", specs[i]?.scale ?? 1)),
         );
         if (cavity) {
-          cavity.setPose(orbit);
+          cavity.setPose(orbit, liveGravity);
           cavity.setGlass(detailRef.current);
           cavity.sync(specs, poses);
           if (held !== null && dragLocal) cavity.hold(held, dragLocal);
@@ -718,6 +1400,7 @@ export function InstrumentApp() {
         }
       }
 
+      syncPinned();
       view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
       view?.setDetail(detailRef.current);
       view?.setSlot(slotRef.current);
@@ -744,8 +1427,10 @@ export function InstrumentApp() {
         if (placing) stuckNotes[i] = midis;
         else if (parked[i]) {
           if (!stuckNotes[i]?.length) stuckNotes[i] = midis;
-          midis = stuckNotes[i];
-        } else stuckNotes[i] = [];
+          midis = stuckNotes[i]!;
+        } else {
+          stuckNotes[i] = [];
+        }
         notes[i] = midis;
         voiced.push(...hit.tris);
         for (const midi of midis) {
@@ -757,19 +1442,18 @@ export function InstrumentApp() {
       if (noteRef.current) noteRef.current.textContent = [...new Set(labels)].join("  ");
       view?.setShapeNotes(shapeNotes);
       const placed = view?.place(bodies, specsRef.current, 1, shelves, display) ?? [];
-      const showGlass = !(roleRef.current === "hand" && drivingRef.current);
+      const showGlass = !(tracking && linkedRef.current);
       if (showGlass) {
         view?.highlight(voiced);
         view?.render();
       }
-      const phoneDrives = roleRef.current === "hand" && drivingRef.current;
       const remoteMute = Boolean(follow && remote.state?.muted);
       const effectiveMute = muteRef.current || (roleRef.current !== "hand" && remoteMute);
       if (effectiveMute !== quietRef.current) {
         quietRef.current = effectiveMute;
         setQuiet(effectiveMute);
       }
-      audio.setSilenced(phoneDrives);
+      audio.setSilenced(tracking);
       audio.setMuted(effectiveMute, muteFade);
       audio.setQuality(true);
       audio.setLevels(specsRef.current.map((spec) => (spec.on ? spec.volume : 0)));
@@ -780,7 +1464,7 @@ export function InstrumentApp() {
       );
       paintLights(pcs);
 
-      if (room && roleRef.current === "hand" && drivingRef.current && now - lastSend > 40) {
+      if (room && tracking && now - lastSend > 40) {
         lastSend = now;
         const wire: WireState = {
           v: 1,
@@ -816,139 +1500,76 @@ export function InstrumentApp() {
       raf = requestAnimationFrame(frame);
     };
 
-    const linkedRef = { current: false };
-    let handCount = 0;
-    let dropTimer: number | null = null;
-    let mutedByDrop = false;
-    let muteFade = 0.22;
-    const silenceForDrop = () => {
-      if (muteRef.current) return;
-      muteFade = 0.55;
-      muteRef.current = true;
-      mutedByDrop = true;
-      setMuted(true);
-    };
-    const resumeAfterDrop = () => {
-      if (!mutedByDrop) return;
-      mutedByDrop = false;
-      muteFade = 0.4;
-      muteRef.current = false;
-      setMuted(false);
-    };
-    const syncLinked = (n: number) => {
-      handCount = n;
-      if (n > 0) {
-        if (dropTimer) {
-          window.clearTimeout(dropTimer);
-          dropTimer = null;
-          resumeAfterDrop();
-        }
-        const was = linkedRef.current;
-        linkedRef.current = true;
-        setLinked(true);
-        setLinkPhase("connected");
-        if (!was) {
-          setCodeOpen(false);
-          setPairOpen(false);
-          setPairNote(true);
-          resumeAfterDrop();
-        }
-        return;
-      }
-      if (!linkedRef.current || dropTimer) return;
-      silenceForDrop();
-      remote.at = 0;
-      spin.vy = 0;
-      spin.vp = 0;
-      dropTimer = window.setTimeout(() => {
-        dropTimer = null;
-        if (handCount > 0) {
-          resumeAfterDrop();
-          return;
-        }
-        linkedRef.current = false;
-        setLinked(false);
-        setLinkPhase("off");
-        setPairNote(false);
-        remote.state = null;
-        remote.at = 0;
-        orbiting = false;
-        homing = true;
-        spin.vy = 0;
-        spin.vp = 0;
-        orbit.vy = 0;
-        orbit.vp = 0;
-        document.body.style.cursor = "";
-        setCodeOpen(true);
-      }, 1200);
+    const addLike = (index: number) => {
+      unlock(true);
+      const src = specsRef.current[index];
+      if (!src || specsRef.current.length >= MAX_SHAPES) return;
+      const parent = bodies[index];
+      bodies.push({
+        u: wrap((parent?.u ?? topSpawnUv(orbit, bodies.length).u) + 0.34),
+        v: parent?.v ?? Math.PI / 2,
+        vu: 0,
+        vv: 0,
+      });
+      parked.push(null);
+      stuckNotes.push([]);
+      const next = [...specsRef.current, { ...src, on: true }];
+      specsRef.current = next;
+      slotRef.current = next.length - 1;
+      setSlot(next.length - 1);
+      setSpecs(next);
+      syncPinned();
     };
 
-    const connect = async (roomCode: string, name: string) => {
-      setLinkError("");
-      if (name === "hand") {
-        setLinkPhase("connecting");
-        setPairNote(false);
-      }
-      room?.close();
-      const { P2PRoom } = await import("@/lib/multiplayer");
-      selfId = `p${Math.random().toString(36).slice(2, 12)}`;
-      drivingRef.current = name === "hand";
-      const next = new P2PRoom({
-        room: `mt-${roomCode}`,
-        selfId,
-        name,
-        onPeersChanged: (peers) => {
-          const up = (peer: { connectionState: string; via: "relay" | null }) =>
-            peer.connectionState === "connected" || peer.via === "relay";
-          const hands = peers.filter((peer) => peer.name === "hand" && up(peer));
-          const handPending = peers.some(
-            (peer) =>
-              peer.name === "hand" &&
-              !up(peer) &&
-              peer.connectionState !== "failed" &&
-              peer.connectionState !== "closed",
-          );
-          if (name === "stage") {
-            const keep = hands.some((peer) => peer.id === seatRef.current);
-            const seat = keep ? seatRef.current : (hands[0]?.id ?? "");
-            seatRef.current = seat;
-            next.broadcast({ kind: "seat", id: seat });
-            syncLinked(hands.length);
-            if (hands.length === 0 && handPending) setLinkPhase("connecting");
-            else if (hands.length === 0 && !linkedRef.current) setLinkPhase("off");
-          } else {
-            const live = peers.filter((peer) => up(peer)).length;
-            syncLinked(live);
-            if (live === 0 && peers.length > 0) setLinkPhase("connecting");
-          }
-        },
-        onMessage: (from, data) => {
-          if (data && typeof data === "object" && (data as { kind?: unknown }).kind === "seat") {
-            const id = String((data as { id?: unknown }).id ?? "");
-            seatRef.current = id;
-            if (name === "hand") {
-              const mine = id === "" || id === selfId;
-              drivingRef.current = mine;
-              setDriving(mine);
-            }
-            return;
-          }
-          const state = decodeState(data);
-          if (!state) return;
-          if (seatRef.current && from !== seatRef.current) return;
-          remote.state = state;
-          remote.from = from;
-          remote.at = performance.now();
-        },
+    const addType = (shape: ShapeId) => {
+      unlock(true);
+      if (!isShape(shape) || specsRef.current.length >= MAX_SHAPES) return;
+      const spawn = topSpawnUv(orbit, specsRef.current.length);
+      bodies.push({
+        u: spawn.u,
+        v: spawn.v,
+        vu: 0,
+        vv: 0,
       });
-      room = next;
-      try {
-        await next.join();
-      } catch {
-        setLinkPhase("off");
-        setPairNote(false);
-        setLinkError("The link did not open. Stay on this page and try the code again.");
+      parked.push(null);
+      stuckNotes.push([]);
+      const instrument = voicePickRef.current ?? instrumentFor(shape);
+      const next = [
+        ...specsRef.current,
+        { shape, scale: 1, on: true, volume: 0.8, instrument },
+      ];
+      specsRef.current = next;
+      slotRef.current = next.length - 1;
+      setSlot(next.length - 1);
+      setSpecs(next);
+      syncPinned();
+    };
+
+    const unpinAt = (index: number) => {
+      if (index < 0 || index >= parked.length) return;
+      parked[index] = null;
+      stuckNotes[index] = [];
+      cavity?.unpin(index);
+      syncPinned();
+    };
+
+    const removeAt = (index: number) => {
+      if (index < 0 || index >= bodies.length) return;
+      cavity?.forget(index);
+      bodies.splice(index, 1);
+      parked.splice(index, 1);
+      stuckNotes.splice(index, 1);
+      const next = specsRef.current.filter((_, i) => i !== index);
+      specsRef.current = next;
+      if (slotRef.current >= next.length) {
+        slotRef.current = Math.max(0, next.length - 1);
+        setSlot(slotRef.current);
+      } else if (slotRef.current > index) {
+        slotRef.current -= 1;
+        setSlot(slotRef.current);
       }
+      setSpecs(next);
+      syncPinned();
     };
 
     window.__torus = {
@@ -973,31 +1594,31 @@ export function InstrumentApp() {
         );
         applySpecs(next);
       },
-      addType: (shape) => addType(shape),
-      addLike: (index) => addLike(index),
-      removeAt: (index) => removeAt(index),
+      addType,
+      addLike,
+      removeAt,
+      unpinAt,
       setInstrument: (index, instrument) => {
         if (!isInstrument(instrument) || index < 0 || index >= specsRef.current.length) return;
         const next = specsRef.current.map((spec, i) => (i === index ? { ...spec, instrument } : spec));
         applySpecs(next);
       },
-      insert: () => {
-        target = 1;
-      },
-      lift: () => {
-        target = 0;
-      },
+      insert: () => {},
+      lift: () => {},
       openInfo: () => setInfoOpen(true),
       getPose: () => ({ yaw: orbit.yaw, pitch: orbit.pitch }),
       getSpin: () => ({ yaw: spin.yaw, pitch: spin.pitch, vy: spin.vy, vp: spin.vp }),
-      setTilt: (yaw, pitch) => {
+      getGravity: () => ({ ...liveGravity }),
+      getGyroState: () => gyroStateLocal,
+      setTilt: (yaw, pitch, roll = gyroOff.roll) => {
         gyroOff.yaw = yaw;
         gyroOff.pitch = pitch;
+        gyroOff.roll = roll;
         showSpin();
         view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
       },
       applyOrient: (beta, gamma, angle) => {
-        takeOrient(beta, gamma, angle);
+        takeOrient(beta, gamma, angle, true);
       },
       acceptPose: (yaw, pitch, vy = 0, vp = 0) => {
         const state: WireState = {
@@ -1019,22 +1640,45 @@ export function InstrumentApp() {
         remote.from = "qa";
         remote.at = performance.now();
       },
+      recenter,
+      fitView: () => {
+        zoomTarget = null;
+        view?.fitView(currentHome());
+      },
+      zoomBy: (delta) => {
+        zoomTarget = null;
+        view?.zoomBy(delta);
+      },
       shellAt: (x, y) => view?.shellLocal(x, y) != null,
       getZoom: () => view?.distance() ?? 0,
+      getFitZoom: () => view?.fitDistance(currentHome()) ?? 0,
+      getBounds: () => view?.screenBounds() ?? null,
       getPan: () => lift,
       getRoll: () => orbit.roll,
       getShelves: () => shelves.map((spot) => ({ x: spot.x, y: spot.y })),
       probeScreen: () => view?.probeScreen() ?? [],
       containment: () => view?.containment() ?? [],
+      connect,
+      disconnect,
+      toggleGyro,
+      setHoldZoom: (dir) => {
+        holdZoomDir = dir;
+      },
     };
 
     const boot = async () => {
       const [{ TorusView }, cavityMod] = await Promise.all([import("./view"), import("./cavity")]);
       if (disposed || !canvas) return;
-      view = new TorusView(canvas);
-      view.resize();
+      try {
+        view = new TorusView(canvas);
+        view.setPose(orbit.yaw, orbit.pitch, orbit.roll);
+        view.resize();
+      } catch {
+        view = null;
+      }
       try {
         cavity = await cavityMod.CavityWorld.create();
+        cavity.setPose(orbit, liveGravity);
       } catch {
         cavity = null;
       }
@@ -1044,71 +1688,27 @@ export function InstrumentApp() {
     };
     void boot();
 
-    const onResize = () => view?.resize();
+    const onResize = () => {
+      home = currentHome();
+      const nowPortrait = orientationMode(window.innerWidth, window.innerHeight) === "portrait";
+      view?.resize();
+      if (nowPortrait !== lastPortrait) {
+        lastPortrait = nowPortrait;
+        if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
+        if (!userTurned && !orbiting) homing = true;
+      }
+    };
     const observer = new ResizeObserver(onResize);
     observer.observe(canvas);
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
 
-    const addLike = (index: number) => {
-      const src = specsRef.current[index];
-      if (!src || specsRef.current.length >= MAX_SHAPES) return;
-      const parent = bodies[index];
-      bodies.push({
-        u: wrap((parent?.u ?? Math.PI / 2) + 0.42),
-        v: parent?.v ?? Math.PI / 2,
-        vu: 0,
-        vv: 0,
-      });
-      parked.push(null);
-      stuckNotes.push([]);
-      const next = [...specsRef.current, { ...src, on: true }];
-      specsRef.current = next;
-      slotRef.current = next.length - 1;
-      setSlot(next.length - 1);
-      setSpecs(next);
-    };
-    const addType = (shape: ShapeId) => {
-      if (!isShape(shape) || specsRef.current.length >= MAX_SHAPES) return;
-      bodies.push({
-        u: Math.PI / 2 + specsRef.current.length * 0.38,
-        v: Math.PI / 2,
-        vu: 0,
-        vv: 0,
-      });
-      parked.push(null);
-      stuckNotes.push([]);
-      const next = [
-        ...specsRef.current,
-        { shape, scale: 1, on: true, volume: 0.8, instrument: instrumentFor(shape) },
-      ];
-      specsRef.current = next;
-      slotRef.current = next.length - 1;
-      setSlot(next.length - 1);
-      setSpecs(next);
-    };
-    const removeAt = (index: number) => {
-      if (index < 0 || index >= bodies.length) return;
-      cavity?.forget(index);
-      bodies.splice(index, 1);
-      parked.splice(index, 1);
-      stuckNotes.splice(index, 1);
-      const next = specsRef.current.filter((_, i) => i !== index);
-      specsRef.current = next;
-      if (slotRef.current >= next.length) {
-        slotRef.current = Math.max(0, next.length - 1);
-        setSlot(slotRef.current);
-      } else if (slotRef.current > index) {
-        slotRef.current -= 1;
-        setSlot(slotRef.current);
-      }
-      setSpecs(next);
-    };
-
     const root = canvas.parentElement;
     const hands = new HandRig();
     let holdTimer: number | null = null;
-    const holdAt = { x: 0, y: 0 };
+    const holdAt = { x: 0, y: 0, t: 0, onPad: false };
+    let lastTap = { x: 0, y: 0, t: 0 };
+    let movedDrag = false;
     const clearHold = () => {
       if (holdTimer !== null) {
         window.clearTimeout(holdTimer);
@@ -1116,6 +1716,7 @@ export function InstrumentApp() {
       }
     };
     let grabLocal: Vec3 | null = null;
+
     const beginOrbit = () => {
       if (orbiting) return;
       orbiting = true;
@@ -1127,32 +1728,48 @@ export function InstrumentApp() {
       flickTrail.length = 0;
       document.body.style.cursor = "grabbing";
     };
-    const applyDrag = (dx: number, dy: number) => {
+
+    const applyDrag = (dx: number, dy: number, recordFlick = true) => {
       if (dx === 0 && dy === 0) return;
-      const next = tumble(spin.yaw, spin.pitch, dx, dy);
+      const aligned = screenDragInRoll(dx, dy, orbit.roll);
+      const next = tumble(spin.yaw, spin.pitch, aligned.dx, aligned.dy);
       spin.yaw = next.yaw;
       spin.pitch = next.pitch;
       spin.vy = 0;
       spin.vp = 0;
-      flickTrail.push({ t: performance.now(), dx, dy });
-      const cutoff = performance.now() - 100;
-      while (flickTrail.length && (flickTrail[0]?.t ?? 0) < cutoff) flickTrail.shift();
+      userTurned = true;
+      if (recordFlick) {
+        const now = performance.now();
+        flickTrail.push({ t: now, dx: aligned.dx, dy: aligned.dy });
+        const cutoff = now - 100;
+        while (flickTrail.length && (flickTrail[0]?.t ?? 0) < cutoff) flickTrail.shift();
+      }
       homing = false;
       showSpin();
       view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
     };
-    const followRim = (x: number, y: number) => {
+
+    const followRim = (x: number, y: number, stepDx: number, stepDy: number) => {
       if (!view || !grabLocal) return false;
       const next = view.pullTo(grabLocal, x, y);
-      const dyaw = wrapPi(next.yaw - spin.yaw);
-      const dpitch = wrapPi(next.pitch - spin.pitch);
-      spin.yaw = next.yaw;
-      spin.pitch = next.pitch;
+      const nextSpinYaw = wrapPi(next.yaw - gyroOff.yaw);
+      const nextSpinPitch = wrapPi(next.pitch - gyroOff.pitch);
+      const dyaw = wrapPi(nextSpinYaw - spin.yaw);
+      const dpitch = wrapPi(nextSpinPitch - spin.pitch);
+      const movePx = Math.hypot(stepDx, stepDy);
+      if (movePx > 2.5 && Math.hypot(dyaw, dpitch) < movePx * TUMBLE * 0.16) {
+        grabLocal = null;
+        return false;
+      }
+      spin.yaw = nextSpinYaw;
+      spin.pitch = nextSpinPitch;
       spin.vy = 0;
       spin.vp = 0;
+      userTurned = true;
       if (dyaw !== 0 || dpitch !== 0) {
-        flickTrail.push({ t: performance.now(), dx: -dyaw / TUMBLE, dy: dpitch / TUMBLE });
-        const cutoff = performance.now() - 100;
+        const now = performance.now();
+        flickTrail.push({ t: now, dx: dyaw / TUMBLE, dy: dpitch / TUMBLE });
+        const cutoff = now - 100;
         while (flickTrail.length && (flickTrail[0]?.t ?? 0) < cutoff) flickTrail.shift();
       }
       homing = false;
@@ -1160,6 +1777,7 @@ export function InstrumentApp() {
       view.setPose(orbit.yaw, orbit.pitch, orbit.roll);
       return true;
     };
+
     const releaseSpin = () => {
       let dx = 0;
       let dy = 0;
@@ -1177,22 +1795,36 @@ export function InstrumentApp() {
       flickTrail.length = 0;
       showSpin();
     };
-    const endOrbit = () => {
+
+    const endOrbit = (coast = true) => {
       if (!orbiting) return;
       orbiting = false;
       grabLocal = null;
       document.body.style.cursor = "";
-      releaseSpin();
+      if (coast) {
+        releaseSpin();
+      } else {
+        flickTrail.length = 0;
+        spin.vy = heldSpin.vy;
+        spin.vp = heldSpin.vp;
+      }
     };
+
     const down = (event: PointerEvent) => {
       const targetEl = event.target as HTMLElement | null;
       if (!targetEl?.closest("[role='menu']")) setVoiceMenu(null);
       if (!targetEl?.closest("[data-vol], [data-vol-hold]")) setVolPop(null);
-      if (targetEl?.closest("button, a, input, textarea, aside, [role='dialog'], [role='menu'], [data-dock]")) return;
-      unlock();
+      const onPad = Boolean(targetEl?.closest("[data-hand-surface]"));
+      if (
+        !onPad &&
+        targetEl?.closest("button, a, input, textarea, aside, [role='dialog'], [role='menu'], [data-dock], [data-vol]")
+      ) {
+        return;
+      }
+      unlock(false);
       const phase = hands.down(event.pointerId, event.clientX, event.clientY);
       try {
-        canvas.setPointerCapture(event.pointerId);
+        (onPad ? targetEl : canvas)?.setPointerCapture(event.pointerId);
       } catch {
         /* synthetic events have nothing to capture */
       }
@@ -1202,7 +1834,19 @@ export function InstrumentApp() {
         extracting = false;
         dragLocal = null;
         grabLocal = null;
+        zoomTarget = null;
         cavity?.release();
+        beginOrbit();
+        return;
+      }
+      holdAt.x = event.clientX;
+      holdAt.y = event.clientY;
+      holdAt.t = performance.now();
+      holdAt.onPad = onPad;
+      movedDrag = false;
+      if (onPad) {
+        held = null;
+        grabLocal = null;
         beginOrbit();
         return;
       }
@@ -1221,15 +1865,13 @@ export function InstrumentApp() {
       if (hit !== null) {
         slotRef.current = hit;
         setSlot(hit);
-        dismissCoachRef.current();
         clearHold();
-        holdAt.x = event.clientX;
-        holdAt.y = event.clientY;
         const index = hit;
         holdTimer = window.setTimeout(() => {
           holdTimer = null;
-          const x = Math.min(window.innerWidth - 196, Math.max(12, holdAt.x - 16));
-          const y = Math.min(window.innerHeight - 292, Math.max(12, holdAt.y - 8));
+          const menuWidth = parked[index] ? 296 : 256;
+          const x = Math.min(window.innerWidth - menuWidth, Math.max(12, holdAt.x - menuWidth / 2));
+          const y = Math.min(window.innerHeight - 96, Math.max(64, holdAt.y - 68));
           const open = () => setVoiceMenu({ index, x, y });
           try {
             flushSync(open);
@@ -1244,35 +1886,44 @@ export function InstrumentApp() {
         return;
       }
       const skin = view?.shellLocal(event.clientX, event.clientY) ?? null;
-      if (skin) {
-        grabLocal = skin;
-        beginOrbit();
-      }
+      grabLocal = skin;
+      beginOrbit();
     };
+
     const move = (event: PointerEvent) => {
       const step = hands.move(event.pointerId, event.clientX, event.clientY);
       if (step.kind === "two") {
         clearHold();
         grabLocal = null;
+        movedDrag = true;
         if (!orbiting) beginOrbit();
-        applyDrag(step.dx, 0);
+        applyDrag(step.dx, 0, false);
         lift = liftFromDrag(lift, step.dy);
+        userTurned = true;
         view?.setLift(lift);
-        if (step.zoom) view?.zoomBy(step.zoom);
+        if (step.zoom && !holdAt.onPad) {
+          zoomTarget = null;
+          view?.zoomBy(step.zoom * 1.15);
+        }
         if (step.twist) {
-          orbit.roll = rollFromTwist(orbit.roll, step.twist);
+          userRoll = rollFromTwist(userRoll, step.twist);
+          userTurned = true;
+          showSpin();
           view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
         }
         return;
       }
       if (step.kind !== "one") return;
-      if (holdTimer !== null && Math.hypot(event.clientX - holdAt.x, event.clientY - holdAt.y) > 8) clearHold();
+      const distMoved = Math.hypot(event.clientX - holdAt.x, event.clientY - holdAt.y);
+      if (distMoved > 8) {
+        movedDrag = true;
+        clearHold();
+      }
       if (held !== null) {
         const body = bodies[held];
         const spec = specsRef.current[held];
         if (!body || !spec) return;
-        const moved = Math.hypot(event.clientX - holdAt.x, event.clientY - holdAt.y) > 8;
-        if (!moved) return;
+        if (distMoved <= 8) return;
         if (parked[held]) {
           parked[held] = null;
           stuckNotes[held] = [];
@@ -1299,34 +1950,69 @@ export function InstrumentApp() {
         return;
       }
       if (!orbiting) return;
-      if (grabLocal && followRim(event.clientX, event.clientY)) return;
-      applyDrag(step.dx, step.dy);
+      if (grabLocal && followRim(event.clientX, event.clientY, step.dx, step.dy)) return;
+      applyDrag(step.dx, step.dy, true);
     };
+
     const up = (event: PointerEvent) => {
       clearHold();
       const phase = hands.up(event.pointerId);
       if (phase === "end-two") {
-        if (extracting && held !== null) removeAt(held);
-        else if (held !== null && dragLocal) parked[held] = { x: dragLocal.x, y: dragLocal.y, z: dragLocal.z };
         held = null;
         extracting = false;
         dragLocal = null;
         cavity?.release();
-        endOrbit();
+        endOrbit(false);
         return;
       }
       if (phase !== "end-one") return;
-      if (extracting && held !== null) removeAt(held);
-      else if (held !== null && dragLocal) parked[held] = { x: dragLocal.x, y: dragLocal.y, z: dragLocal.z };
+      const now = performance.now();
+      const isTap = !movedDrag && now - holdAt.t < 380;
+      if (extracting && held !== null) {
+        removeAt(held);
+      } else if (held !== null && dragLocal) {
+        parked[held] = { x: dragLocal.x, y: dragLocal.y, z: dragLocal.z };
+        syncPinned();
+      } else if (held !== null && isTap && parked[held]) {
+        unpinAt(held);
+      } else if (held === null && isTap && !holdAt.onPad && view) {
+        if (now - lastTap.t < 290 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 28) {
+          const fit = view.fitDistance(home);
+          zoomTarget = view.distance() < fit * 0.72 ? fit : Math.max(view.nearDistance() + 1.6, fit * 0.42);
+          lastTap = { x: 0, y: 0, t: 0 };
+        } else {
+          lastTap = { x: event.clientX, y: event.clientY, t: now };
+        }
+      }
       held = null;
       extracting = false;
       dragLocal = null;
       cavity?.release();
-      endOrbit();
+      endOrbit(!isTap);
     };
+
+    const resetPointers = () => {
+      hands.reset();
+      clearHold();
+      holdZoomDir = 0;
+      held = null;
+      extracting = false;
+      dragLocal = null;
+      cavity?.release();
+      endOrbit(false);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden) resetPointers();
+    };
+
+    const onPageHide = () => {
+      room?.close();
+    };
+
     const wheel = (event: WheelEvent) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const hold = target?.closest("[data-vol-hold]");
+      const targetEl = event.target instanceof Element ? event.target : null;
+      const hold = targetEl?.closest("[data-vol-hold]");
       if (hold) {
         event.preventDefault();
         const index = Number(hold.getAttribute("data-vol-hold"));
@@ -1339,45 +2025,58 @@ export function InstrumentApp() {
           specsRef.current = next;
           return next;
         });
-        const rect = hold.getBoundingClientRect();
-        setVolPop({ index, x: rect.left + rect.width / 2, y: rect.top });
+        openVolAt(index, hold.getBoundingClientRect());
         return;
       }
-      if (target?.closest("input, textarea, [data-vol]")) return;
+      if (targetEl?.closest("input, textarea, [data-vol], [role='dialog']")) return;
       event.preventDefault();
       let dy = event.deltaY;
-      if (event.deltaMode === 1) dy *= 100;
+      if (event.deltaMode === 1) dy *= 40;
       else if (event.deltaMode === 2) dy *= window.innerHeight || 800;
-      view?.zoomBy(-dy * 0.00115);
+      zoomTarget = null;
+      view?.zoomBy(-dy * 0.00125);
     };
-    const eatMenu = (event: Event) => event.preventDefault();
+
+    const eatEvent = (event: Event) => event.preventDefault();
+    const wakeAudio = () => void audio.unlock();
+
     root?.addEventListener("pointerdown", down);
+    root?.addEventListener("gesturestart", eatEvent, { passive: false } as AddEventListenerOptions);
+    root?.addEventListener("gesturechange", eatEvent, { passive: false } as AddEventListenerOptions);
+    root?.addEventListener("gestureend", eatEvent, { passive: false } as AddEventListenerOptions);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", up);
-    canvas.addEventListener("contextmenu", eatMenu);
+    window.addEventListener("blur", resetPointers);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("click", wakeAudio, true);
+    canvas.addEventListener("contextmenu", eatEvent);
     window.addEventListener("wheel", wheel, { passive: false });
-
-    const apiConnect = { connect };
-    (window.__torus as TorusHandle & { connect?: typeof connect }).connect = apiConnect.connect;
 
     return () => {
       disposed = true;
+      connectSeq += 1;
       cancelAnimationFrame(raf);
       observer.disconnect();
+      clearLinkTimers();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keyup", onKey);
-      window.removeEventListener("deviceorientation", onOrient);
-      window.removeEventListener("deviceorientationabsolute", onOrient as EventListener, true);
-      window.removeEventListener("devicemotion", onMotion);
+      stopOrient();
       root?.removeEventListener("pointerdown", down);
+      root?.removeEventListener("gesturestart", eatEvent);
+      root?.removeEventListener("gesturechange", eatEvent);
+      root?.removeEventListener("gestureend", eatEvent);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", resetPointers);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("click", wakeAudio, true);
       window.removeEventListener("wheel", wheel);
-      canvas.removeEventListener("contextmenu", eatMenu);
+      canvas.removeEventListener("contextmenu", eatEvent);
       clearHold();
-      if (dropTimer) window.clearTimeout(dropTimer);
       document.body.style.cursor = "";
       view?.dispose();
       cavity?.dispose();
@@ -1388,6 +2087,7 @@ export function InstrumentApp() {
   }, []);
 
   const onShape = (index: number) => {
+    unlockRef.current(false);
     if (volHold.current) {
       volHold.current = false;
       return;
@@ -1400,7 +2100,7 @@ export function InstrumentApp() {
         if (i !== index) return spec;
         const withVoice = pick ? { ...spec, instrument: pick } : spec;
         if (!already) return withVoice.on ? withVoice : { ...withVoice, on: true };
-        if (pick) return { ...withVoice, on: true };
+        if (pick && pick !== spec.instrument) return { ...withVoice, on: true };
         return { ...spec, on: !spec.on };
       });
       specsRef.current = next;
@@ -1419,11 +2119,13 @@ export function InstrumentApp() {
   };
 
   const setVoice = (instrument: InstrumentId) => {
+    unlockRef.current(false);
     if (volHold.current) {
       volHold.current = false;
       return;
     }
     setVoicePick(instrument);
+    voicePickRef.current = instrument;
     setSpecs((prev) => {
       const next = prev.map((spec, i) => (i === slot ? { ...spec, instrument } : spec));
       specsRef.current = next;
@@ -1439,8 +2141,7 @@ export function InstrumentApp() {
     volTimer.current = window.setTimeout(() => {
       volTimer.current = null;
       volHold.current = true;
-      const rect = el.getBoundingClientRect();
-      setVolPop({ index, x: rect.left + rect.width / 2, y: rect.top });
+      openVolAt(index, el.getBoundingClientRect());
     }, 320);
   };
 
@@ -1454,7 +2155,11 @@ export function InstrumentApp() {
   const beginMenuDrag = (index: number) => (event: React.PointerEvent<HTMLButtonElement>) => {
     armVol(index)(event);
     menuDrag.current = { index, x: event.clientX, y: event.clientY, pulled: false };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* ignore */
+    }
   };
 
   const moveMenuDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -1474,24 +2179,43 @@ export function InstrumentApp() {
     if (!drag?.pulled) return;
     volHold.current = true;
     const hit = document.elementFromPoint(event.clientX, event.clientY);
-    const home = hit instanceof Element && hit.closest("[data-shape-row], [data-vol], [data-vol-hold]");
-    if (!home) window.__torus?.removeAt(drag.index);
+    const homeEl = hit instanceof Element && hit.closest("[data-shape-row], [data-vol], [data-vol-hold]");
+    if (!homeEl) window.__torus?.removeAt(drag.index);
   };
 
   const toggleMute = () => {
+    unlockRef.current(false);
     muteRef.current = !muteRef.current;
     setMuted(muteRef.current);
   };
 
   const toggleLock = () => {
+    unlockRef.current(false);
     spinLockRef.current = !spinLockRef.current;
     setSpinLocked(spinLockRef.current);
   };
 
+  const toggleFullscreen = () => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitCurrentFullScreenElement?: Element | null;
+      webkitExitFullscreen?: () => void;
+    };
+    if (fullscreenActive(doc)) {
+      if (document.exitFullscreen) void document.exitFullscreen().catch(() => undefined);
+      else doc.webkitExitFullscreen?.();
+      return;
+    }
+    const el = document.documentElement as HTMLElement & { webkitRequestFullscreen?: () => void };
+    if (el.requestFullscreen) void el.requestFullscreen({ navigationUI: "hide" }).catch(() => undefined);
+    else el.webkitRequestFullscreen?.();
+  };
+
   const join = (raw?: string) => {
-    const next = (raw ?? draft).toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
+    unlockRef.current(true);
+    const next = normalizePairCode(raw ?? draft);
     if (next.length < 4) {
-      setLinkError("Enter all four letters from the computer.");
+      setLinkError("Enter all four characters shown on the other screen.");
       return false;
     }
     setLinkError("");
@@ -1500,9 +2224,83 @@ export function InstrumentApp() {
     setDriving(true);
     setCode(next);
     setDraft(next);
-    const hook = window.__torus as (TorusHandle & { connect?: (c: string, n: string) => void }) | undefined;
-    hook?.connect?.(next, "hand");
+    setInfoOpen(false);
+    void window.__torus?.connect?.(next, "hand");
     return true;
+  };
+
+  const startHosting = () => {
+    unlockRef.current(false);
+    const next = makeCode();
+    setLinkError("");
+    setSignalWarn("");
+    joinedRef.current = true;
+    setRole("stage");
+    setDriving(false);
+    setCode(next);
+    setPairOpen(false);
+    setInfoOpen(false);
+    setCodeOpen(true);
+    void window.__torus?.connect?.(next, "stage");
+  };
+
+  const playSolo = () => {
+    window.__torus?.disconnect?.();
+  };
+
+  const holdZoomProps = (dir: -1 | 1) => ({
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      event.stopPropagation();
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        /* ignore */
+      }
+      window.__torus?.zoomBy(dir * 0.24);
+      window.__torus?.setHoldZoom?.(dir);
+    },
+    onPointerUp: () => window.__torus?.setHoldZoom?.(0),
+    onPointerCancel: () => window.__torus?.setHoldZoom?.(0),
+    onLostPointerCapture: () => window.__torus?.setHoldZoom?.(0),
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        window.__torus?.zoomBy(dir * 0.28);
+      }
+    },
+  });
+
+  const renderTiltButton = () => {
+    if (!handheld || gyroState === "unavailable") return null;
+    const text =
+      gyroState === "prompt"
+        ? "Use tilt"
+        : gyroState === "on"
+          ? "Tilt"
+          : gyroState === "denied"
+            ? "No tilt"
+            : "Tilt off";
+    const aria =
+      gyroState === "prompt"
+        ? "Enable tilt gyroscope"
+        : gyroState === "on"
+          ? "Tilt active — tap to turn off"
+          : gyroState === "denied"
+            ? "Motion access blocked in browser settings"
+            : "Tilt off — tap to turn on";
+    return (
+      <button
+        type="button"
+        data-testid="gyro-toggle"
+        aria-pressed={gyroState === "on"}
+        aria-label={aria}
+        onClick={() => window.__torus?.toggleGyro?.()}
+        className={`tilt-pill is-${gyroState}`}
+      >
+        <TiltIcon />
+        <span>{text}</span>
+      </button>
+    );
   };
 
   const renderSession = (withSound = true) => (
@@ -1525,67 +2323,105 @@ export function InstrumentApp() {
           <button
             type="button"
             data-testid="pairing-code"
-            aria-label={`Show code ${code}`}
+            aria-label={`Show pairing code ${code}`}
+            title={signalWarn || `Show pairing code ${code}`}
             onClick={() => setCodeOpen(true)}
             className={
               "neon-code" +
               (linkPhase === "connecting" ? " is-connecting" : "") +
-              (linked ? " is-live" : "")
+              (linked ? " is-live" : "") +
+              (signalWarn && !linked ? " is-warn" : "")
             }
           >
-            {linked ? <span className="mr-1 inline-block size-1.5 rounded-full bg-magenta align-middle shadow-[0_0_8px_#ff2bd6]" /> : null}
+            {linked ? (
+              <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
+            ) : signalWarn ? (
+              <span className="inline-block size-2 rounded-full bg-amber shadow-[0_0_8px_#ffe14a]" />
+            ) : null}
             {code}
           </button>
         ) : null}
         {role === "stage" && listenUrl ? (
-          <a href={listenUrl} target="_blank" rel="noreferrer" aria-label="Listen" className="neon-key neon-amber">
+          <a href={listenUrl} target="_blank" rel="noreferrer" aria-label="Open listen-only tab" title="Listen-only link" className="neon-key neon-amber">
             <Xero name="headphone" />
           </a>
         ) : null}
         {role === "solo" ? (
-          <NeonKey id="pair-open" label="Enter a code" hue="amber" on={pairOpen} onClick={() => setPairOpen(true)}>
+          <NeonKey
+            id="pair-open"
+            label="Pair with another screen"
+            hue="amber"
+            on={pairOpen}
+            onClick={() => {
+              setLinkError("");
+              setPairOpen(true);
+            }}
+          >
             <Xero name="link" />
           </NeonKey>
         ) : null}
         {role === "ear" || (role === "hand" && !driving) ? (
-          <span className="neon-key neon-amber is-on" aria-label="Listening">
-            <Xero name="headphone" />
-          </span>
+          <>
+            <span className="neon-key neon-amber is-on" aria-label="Listening to paired screen" title="Listening">
+              <Xero name="headphone" />
+            </span>
+            <NeonKey id="pair-leave" label="Leave room and play solo" hue="amber" onClick={playSolo}>
+              <Xero name="cross-mark" />
+            </NeonKey>
+          </>
         ) : null}
         {role === "hand" && driving ? (
-          <span className="neon-key neon-magenta" aria-label="Sound is on the paired screen">
-            <Xero name="muted-speaker" />
-          </span>
+          <NeonKey
+            id="pair-open"
+            label="Change pairing code"
+            hue="amber"
+            on={pairOpen}
+            onClick={() => {
+              setLinkError("");
+              setPairOpen(true);
+            }}
+          >
+            <Xero name="link" />
+          </NeonKey>
         ) : null}
-        <NeonKey id="info" label="About this instrument" hue="violet" onClick={() => setInfoOpen(true)}>
+        <NeonKey id="info" label="About & controls" hue="violet" onClick={() => setInfoOpen(true)}>
           <Xero name="information" />
         </NeonKey>
       </div>
+      {renderTiltButton()}
     </>
   );
 
   const renderAdds = (inPad: boolean) => (
     <div className="dock-group" style={groupStyle("#3dfff2")}>
-      {SHAPES.map((shape) => (
-        <NeonKey
-          key={shape}
-          id={`add-${shape}`}
-          label={`Drop a ${shapeName(shape)} inside the torus`}
-          hue={VOICE_HUE[instrumentFor(shape)]}
-          disabled={specs.length >= MAX_SHAPES}
-          pulse={inPad && specs.length === 0}
-          onClick={() => window.__torus?.addType(shape)}
-        >
-          {shapeGlyph(shape)}
-        </NeonKey>
-      ))}
+      {SHAPES.map((shape) => {
+        const hue = voicePick ? VOICE_HUE[voicePick] : VOICE_HUE[instrumentFor(shape)];
+        return (
+          <NeonKey
+            key={shape}
+            id={`add-${shape}`}
+            label={`Drop a ${shapeName(shape)} inside the torus`}
+            hue={hue}
+            disabled={specs.length >= MAX_SHAPES}
+            pulse={inPad && specs.length === 0}
+            extraClass="add-btn"
+            onClick={() => window.__torus?.addType(shape)}
+          >
+            <span className="add-plus" aria-hidden="true">+</span>
+            {shapeGlyph(shape)}
+            <span className="add-label" aria-hidden="true">{shapeName(shape)}</span>
+          </NeonKey>
+        );
+      })}
     </div>
   );
 
-  const renderPlay = (withAdds: boolean) => (
-    <>
-      {withAdds ? renderAdds(true) : null}
-      {specs.length > 0 ? (
+  const renderShapeControls = () => {
+    if (specs.length === 0) return null;
+    const activeSpec = specs[slot];
+    const activePinned = Boolean(pinnedFlags[slot]);
+    return (
+      <>
         <div className="dock-group" data-shape-row style={groupStyle("#ff2bd6")}>
           {specs.map((spec, index) => (
             <span key={`${index}-${spec.shape}`} className="contents" data-vol-hold={index}>
@@ -1593,8 +2429,8 @@ export function InstrumentApp() {
                 id={`power-${index}`}
                 label={
                   slot === index
-                    ? `${spec.on ? "Silence" : "Drop"} the ${shapeName(spec.shape)}. Drag it off the row to remove it.`
-                    : `Choose the ${shapeName(spec.shape)}. Drag it off the row to remove it.`
+                    ? `${spec.on ? "Silence" : "Wake"} the ${shapeName(spec.shape)}. Hold for volume or drag off to remove.`
+                    : `Select the ${shapeName(spec.shape)}. Hold for volume or drag off to remove.`
                 }
                 hue={VOICE_HUE[spec.instrument]}
                 on={slot === index && spec.on}
@@ -1605,60 +2441,33 @@ export function InstrumentApp() {
                 onPointerCancel={endMenuDrag}
               >
                 <span className={spec.on ? "" : "opacity-35"}>{shapeGlyph(spec.shape)}</span>
+                {pinnedFlags[index] ? <span className="pin-dot" aria-hidden="true" /> : null}
               </NeonKey>
             </span>
           ))}
-        </div>
-      ) : null}
-      {specs.length > 0 ? (
-        <div className="dock-group" style={groupStyle("#ffe14a")}>
+          {activePinned ? (
+            <button
+              type="button"
+              data-testid="unpin-selected"
+              aria-label={`Release pinned ${shapeName(activeSpec?.shape)}`}
+              onClick={() => window.__torus?.unpinAt(slot)}
+              className="chip-pill neon-amber"
+            >
+              Drop
+            </button>
+          ) : null}
           <NeonKey
-            id={`volume-down-${slot}`}
-            label={`${shapeName(specs[slot]?.shape)} quieter`}
-            hue="amber"
-            onClick={() => setVolume(slot, (specs[slot]?.volume ?? 0.8) - 0.15)}
+            id="remove-selected"
+            label={`Remove selected ${shapeName(activeSpec?.shape)}`}
+            hue="magenta"
+            onClick={() => window.__torus?.removeAt(slot)}
           >
-            <Xero name="minus" />
-          </NeonKey>
-          <span className="flex h-8 w-1.5 flex-col-reverse justify-center gap-0.5" aria-hidden="true">
-            {[0.2, 0.4, 0.6, 0.8, 1].map((mark) => (
-              <span
-                key={mark}
-                className={
-                  "h-1 w-full rounded-sm " +
-                  ((specs[slot]?.volume ?? 0) >= mark - 0.01 ? "bg-amber shadow-[0_0_6px_#ffe14a]" : "bg-bone/15")
-                }
-              />
-            ))}
-          </span>
-          <NeonKey
-            id={`volume-up-${slot}`}
-            label={`${shapeName(specs[slot]?.shape)} louder`}
-            hue="amber"
-            onClick={() => setVolume(slot, (specs[slot]?.volume ?? 0.8) + 0.15)}
-          >
-            <Xero name="plus" />
-          </NeonKey>
-          <NeonKey
-            id="size-down"
-            label={`Shrink the ${shapeName(specs[slot]?.shape)}`}
-            hue="lime"
-            onClick={() => window.__torus?.setScale(slot, (specs[slot]?.scale ?? 1) - 0.15)}
-          >
-            <Xero name="minus" />
-          </NeonKey>
-          <NeonKey
-            id="size-up"
-            label={`Grow the ${shapeName(specs[slot]?.shape)}`}
-            hue="lime"
-            onClick={() => window.__torus?.setScale(slot, (specs[slot]?.scale ?? 1) + 0.15)}
-          >
-            <Xero name="plus" />
+            <Xero name="cross-mark" />
           </NeonKey>
         </div>
-      ) : null}
-      {specs.length > 0 ? (
-        <div className="dock-group" style={groupStyle("#c084fc")} role="group" aria-label="Instrument for the selected shape">
+
+        <div className="dock-group" style={groupStyle("#c084fc")} role="group" aria-label="Voice for the selected shape">
+          <span className="dock-tag" style={{ "--tag": "#c084fc" } as CSSProperties}>Voice</span>
           {INSTRUMENTS.map((id) => (
             <span
               key={id}
@@ -1672,7 +2481,7 @@ export function InstrumentApp() {
                 id={`voice-${id}`}
                 label={voiceName(id)}
                 hue={VOICE_HUE[id]}
-                on={voicePick === id || specs[slot]?.instrument === id}
+                on={activeSpec?.instrument === id}
                 onClick={() => setVoice(id)}
               >
                 <VoiceIcon id={id} />
@@ -1680,69 +2489,121 @@ export function InstrumentApp() {
             </span>
           ))}
         </div>
-      ) : null}
-      <div className="dock-group" style={groupStyle("#c084fc")}>
-        {booted ? (
-          <label className="flex items-center px-1">
-            <input
-              data-testid="triangles"
-              aria-label="Number of triangles"
-              type="range"
-              min={4}
-              max={36}
-              step={1}
-              value={detail}
-              onChange={(event) => {
-                const next = clampDetail(Number(event.target.value));
-                detailRef.current = next;
-                setDetail(next);
-              }}
-              className="torus-slider"
-              style={{ width: "5.5rem" }}
-            />
-          </label>
-        ) : null}
-        <div className="flex" role="group" aria-label="Triangles to merge">
-          {([1, 2, 3] as const).map((count) => (
-            <NeonKey
-              key={count}
-              id={`merge-${count}`}
-              label={
-                count === 1
-                  ? "One triangle, one note"
-                  : count === 2
-                    ? "This triangle and the minor third"
-                    : "Fourth, note, and fifth"
-              }
-              hue="violet"
-              on={merge === count}
-              onClick={() => setMerge(count)}
-            >
-                <MergeMark count={count} />
-            </NeonKey>
-          ))}
+
+        <div className="dock-group" style={groupStyle("#ffe14a")}>
+          <span className="dock-tag" style={{ "--tag": "#ffe14a" } as CSSProperties}>Vol</span>
+          <NeonKey
+            id={`volume-down-${slot}`}
+            label={`${shapeName(activeSpec?.shape)} quieter`}
+            hue="amber"
+            onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) - 0.15)}
+          >
+            <Xero name="minus" />
+          </NeonKey>
+          <span className="dock-meter" aria-hidden="true">
+            {[0.2, 0.4, 0.6, 0.8, 1].map((mark) => (
+              <span
+                key={mark}
+                className={
+                  "h-0.5 w-full rounded-sm " +
+                  ((activeSpec?.volume ?? 0) >= mark - 0.01 ? "bg-amber shadow-[0_0_6px_#ffe14a]" : "bg-bone/20")
+                }
+              />
+            ))}
+          </span>
+          <NeonKey
+            id={`volume-up-${slot}`}
+            label={`${shapeName(activeSpec?.shape)} louder`}
+            hue="amber"
+            onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) + 0.15)}
+          >
+            <Xero name="plus" />
+          </NeonKey>
         </div>
+
+        <div className="dock-group" style={groupStyle("#d6ff3a")}>
+          <span className="dock-tag" style={{ "--tag": "#d6ff3a" } as CSSProperties}>Size</span>
+          <NeonKey
+            id="size-down"
+            label={`Shrink the ${shapeName(activeSpec?.shape)}`}
+            hue="lime"
+            onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) - 0.15)}
+          >
+            <Xero name="minus" />
+          </NeonKey>
+          <NeonKey
+            id="size-up"
+            label={`Grow the ${shapeName(activeSpec?.shape)}`}
+            hue="lime"
+            onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) + 0.15)}
+          >
+            <Xero name="plus" />
+          </NeonKey>
+        </div>
+      </>
+    );
+  };
+
+  const renderGridControls = () => (
+    <div className="dock-group" style={groupStyle("#c084fc")}>
+      {booted ? (
+        <label className="flex items-center gap-0.5 pl-1">
+          <span className="dock-tag" style={{ "--tag": "#c084fc" } as CSSProperties}>
+            △{detail}
+          </span>
+          <input
+            data-testid="triangles"
+            aria-label="Number of triangles"
+            type="range"
+            min={4}
+            max={36}
+            step={1}
+            value={detail}
+            onChange={(event) => {
+              const next = clampDetail(Number(event.target.value));
+              detailRef.current = next;
+              setDetail(next);
+            }}
+            className="torus-slider"
+          />
+        </label>
+      ) : null}
+      <div className="flex items-center gap-0.5" role="group" aria-label="Triangles to merge">
+        <span className="dock-tag hidden sm:inline" style={{ "--tag": "#c084fc" } as CSSProperties}>Chord</span>
+        {([1, 2, 3] as const).map((count) => (
+          <NeonKey
+            key={count}
+            id={`merge-${count}`}
+            label={
+              count === 1
+                ? "Single note (one triangle)"
+                : count === 2
+                  ? "Minor third (two triangles)"
+                  : "Minor triad (three triangles)"
+            }
+            hue="violet"
+            on={merge === count}
+            onClick={() => setMerge(count)}
+          >
+            <MergeMark count={count} />
+          </NeonKey>
+        ))}
       </div>
-    </>
+    </div>
   );
 
-  const renderTips = () => (
-    <>
-      {linkError ? <p className="px-3 py-1 text-xs text-magenta">{linkError}</p> : null}
-    </>
-  );
-
-  const controlling = role === "hand" && driving;
+  const controlling = role === "hand" && driving && linked;
+  const showHandCard = (role === "hand" || role === "ear") && !linked && (linkPhase === "connecting" || Boolean(linkError));
 
   return (
     <main
       data-fullscreen={fsOn ? "on" : "off"}
       data-dock-side="split"
+      data-orientation={orientation}
       data-role={role}
       data-link={linkPhase}
-      className={
-        "relative overflow-hidden bg-ink text-bone " + (fsOn ? "fixed inset-0 h-full w-full" : "h-dvh")
-      }
+      data-gyro={gyroState}
+      className="stage-root bg-ink text-bone"
     >
       <canvas
         ref={canvasRef}
@@ -1753,13 +2614,14 @@ export function InstrumentApp() {
         }
       />
 
-      <div className="corner-tools">
+      <div className="corner-tools" data-dock>
         {controlling ? null : (
           <button
             type="button"
             data-testid="mute"
             aria-pressed={quiet || muted}
             aria-label={quiet || muted ? "Unmute" : "Mute"}
+            title={quiet || muted ? "Unmute" : "Mute"}
             onClick={toggleMute}
             className={"spin-lock is-sound" + (quiet || muted ? " is-on" : "")}
           >
@@ -1771,15 +2633,29 @@ export function InstrumentApp() {
           data-testid="spin-lock"
           aria-pressed={spinLocked}
           aria-label={spinLocked ? "Unlock the spin" : "Lock the spin"}
+          title={spinLocked ? "Unlock spin" : "Lock current spin"}
           onClick={toggleLock}
           className={"spin-lock" + (spinLocked ? " is-on" : "")}
         >
           {spinLocked ? <Xero name="locked" /> : <Xero name="unlocked" />}
         </button>
+        {canFs ? (
+          <button
+            type="button"
+            data-testid="fullscreen-toggle"
+            aria-pressed={fsOn}
+            aria-label={fsOn ? "Exit fullscreen" : "Enter fullscreen"}
+            title={fsOn ? "Exit fullscreen" : "Fullscreen"}
+            onClick={toggleFullscreen}
+            className="spin-lock is-subtle"
+          >
+            <FullscreenIcon active={fsOn} />
+          </button>
+        ) : null}
       </div>
 
       {controlling ? null : (
-        <div className="pointer-events-none absolute top-1/2 right-2 z-10 flex -translate-y-1/2 flex-col gap-1">
+        <div className="pointer-events-none absolute top-1/2 right-2 z-10 flex -translate-y-1/2 flex-col gap-1" aria-hidden="true">
           {Array.from({ length: 12 }, (_, i) => (
             <span
               key={i}
@@ -1787,7 +2663,7 @@ export function InstrumentApp() {
                 lightRefs.current[i] = el;
               }}
               className="block size-1.5 rounded-full bg-cyan shadow-[0_0_10px_#3dfff2,0_0_16px_#ff2bd6] transition duration-150"
-              style={{ opacity: 0.35 }}
+              style={{ opacity: 0.3 }}
             />
           ))}
         </div>
@@ -1798,29 +2674,113 @@ export function InstrumentApp() {
           data-testid="hand-pad"
           data-dock
           className="hand-pad"
-          onPointerDown={() => unlockRef.current()}
+          onPointerDown={() => unlockRef.current(false)}
         >
           <div className="hand-grid">
-            {renderSession()}
-            {renderPlay(true)}
-            <div ref={noteRef} data-testid="notes" className="hand-notes" />
-            {renderTips()}
+            <div className="hand-bar">
+              <span className="hand-badge">
+                <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
+                Linked · {code}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="hand-recenter"
+                  onClick={() => window.__torus?.recenter()}
+                  className="hand-exit"
+                >
+                  Recenter
+                </button>
+                <button
+                  type="button"
+                  data-testid="play-solo"
+                  onClick={playSolo}
+                  className="hand-exit"
+                >
+                  Play solo
+                </button>
+              </div>
+            </div>
+
+            <div data-hand-surface data-testid="hand-surface" className="hand-surface">
+              <div className="hand-surface-ring" />
+              <div ref={noteRef} data-testid="notes" className="hand-notes" />
+              <p className="hand-surface-copy">
+                Tilt phone or drag with your thumb to turn the paired ring. Two fingers slide and twist. Sound plays on the paired screen.
+              </p>
+            </div>
+
+            <div className="hand-controls">
+              <div className="flex flex-wrap items-center justify-center gap-2">{renderSession(true)}</div>
+              {renderAdds(true)}
+              {specs.length > 0 ? <div className="flex flex-wrap items-center justify-center gap-1.5">{renderShapeControls()}</div> : null}
+              {renderGridControls()}
+            </div>
           </div>
         </div>
       ) : (
         <>
-          <div ref={noteRef} data-testid="notes" className="note-readout pointer-events-none absolute inset-x-4 z-10 truncate text-center font-display text-3xl tracking-wide" />
+          <div
+            ref={noteRef}
+            data-testid="notes"
+            className="note-readout pointer-events-none absolute inset-x-14 z-10 truncate text-center font-display text-2xl font-semibold tracking-wide sm:text-3xl"
+          />
 
-          <header data-dock className="chrome-top">
-            <div className="chrome-row">
-              {renderSession(false)}
-              {renderTips()}
-            </div>
+          <header data-dock className={"chrome-top" + (canFs ? " has-fs" : "")}>
+            <div className="chrome-top-row">{renderSession(false)}</div>
+            {tiltNotice ? (
+              <p role="status" className="mt-1.5 inline-block rounded-full border border-amber/60 bg-ink/90 px-3 py-1 text-xs text-amber">
+                {tiltNotice}
+              </p>
+            ) : null}
           </header>
+
           <footer data-dock className="chrome-bottom">
-            <div className="chrome-row">{renderPlay(false)}</div>
-            <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
-              {renderAdds(false)}
+            {booted && specs.length === 0 && !showHandCard ? (
+              <p data-testid="stage-hint" className="stage-hint">
+                {handheld
+                  ? "Drop a shape below · Tilt or drag · Pinch or + to zoom"
+                  : "Drop a shape below · Drag to spin · Scroll or + to zoom"}
+              </p>
+            ) : null}
+            <div className="zoom-rail" data-dock role="group" aria-label="Zoom and view">
+              <button
+                type="button"
+                data-testid="zoom-out"
+                aria-label="Zoom out"
+                title="Zoom out (-)"
+                className="rail-btn"
+                {...holdZoomProps(-1)}
+              >
+                <Xero name="minus" />
+              </button>
+              <button
+                type="button"
+                data-testid="recenter"
+                aria-label="Fit ring and recenter tilt"
+                title="Recenter & recalibrate tilt (0)"
+                className="rail-btn"
+                onClick={() => window.__torus?.recenter()}
+              >
+                <RecenterIcon />
+              </button>
+              <button
+                type="button"
+                data-testid="zoom-in"
+                aria-label="Zoom in"
+                title="Zoom in (+)"
+                className="rail-btn"
+                {...holdZoomProps(1)}
+              >
+                <Xero name="plus" />
+              </button>
+            </div>
+            {specs.length > 0 ? <div className="dock-strip">{renderShapeControls()}</div> : null}
+            <div className="dock-primary">
+              <div className="dock-strip">{renderGridControls()}</div>
+              <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
+                {renderAdds(false)}
+              </div>
             </div>
           </footer>
         </>
@@ -1830,7 +2790,7 @@ export function InstrumentApp() {
         <div
           data-vol
           data-testid="volume-slider"
-          className="vol-pop"
+          className={"vol-pop" + (volPop.below ? " is-below" : "")}
           style={{ left: volPop.x, top: volPop.y }}
         >
           <input
@@ -1845,39 +2805,94 @@ export function InstrumentApp() {
         </div>
       ) : null}
 
-      {linkPhase === "connecting" || pairNote ? (
+      {showHandCard || (role === "stage" && (linkPhase === "connecting" || pairNote)) || (linked && pairNote) ? (
         <div
           data-testid="pair-status"
-          data-phase={pairNote && linkPhase === "connected" ? "connected" : "connecting"}
+          data-phase={
+            pairNote && linkPhase === "connected"
+              ? "connected"
+              : linkError && !linked
+                ? "error"
+                : "connecting"
+          }
           role="status"
           className={
             "pair-status" +
-            (role === "hand" ? " is-card" : "") +
-            (pairNote && linkPhase === "connected" ? " is-connected" : " is-connecting")
+            (showHandCard ? " is-card" : "") +
+            (pairNote && linkPhase === "connected"
+              ? " is-connected"
+              : linkError && !linked
+                ? " is-error"
+                : " is-connecting")
           }
         >
           {pairNote && linkPhase === "connected" ? (
             <>
               <span className="pair-status-title">Connected</span>
-              <span>On the same network this works better.</span>
+              <span>Sound stays on the main screen.</span>
+            </>
+          ) : linkError && !linked ? (
+            <>
+              <span className="pair-status-title">Couldn’t pair{code ? ` (${code})` : ""}</span>
+              <span className="text-sm text-bone-dim">{linkError}</span>
+              <div className="pair-actions">
+                {code.length === 4 ? (
+                  <button
+                    type="button"
+                    data-testid="pair-retry"
+                    className="pair-cancel is-primary"
+                    onClick={() => void window.__torus?.connect?.(code, role)}
+                  >
+                    Retry
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="pair-cancel"
+                  onClick={() => {
+                    setLinkError("");
+                    setPairOpen(true);
+                  }}
+                >
+                  Change code
+                </button>
+                <button
+                  type="button"
+                  data-testid="play-solo"
+                  className="pair-cancel"
+                  onClick={playSolo}
+                >
+                  Play solo
+                </button>
+              </div>
             </>
           ) : (
             <>
               <Xero name="hourglass-not-done" className="animate-spin" />
               <span className="pair-status-title">Connecting{code ? ` ${code}` : ""}</span>
-              <span>On the same network this is more reliable.</span>
-              {role === "hand" ? (
-                <button
-                  type="button"
-                  className="pair-cancel"
-                  onClick={() => {
-                    setLinkPhase("off");
-                    setPairNote(false);
-                    setPairOpen(true);
-                  }}
-                >
-                  Try another code
-                </button>
+              <span className="text-xs text-bone-dim">Keep both screens open on the same Wi-Fi.</span>
+              {showHandCard ? (
+                <div className="pair-actions">
+                  <button
+                    type="button"
+                    className="pair-cancel"
+                    onClick={() => {
+                      setLinkPhase("off");
+                      setPairNote(false);
+                      setPairOpen(true);
+                    }}
+                  >
+                    Try another code
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="play-solo"
+                    className="pair-cancel is-primary"
+                    onClick={playSolo}
+                  >
+                    Play solo
+                  </button>
+                </div>
               ) : null}
             </>
           )}
@@ -1886,35 +2901,59 @@ export function InstrumentApp() {
 
       {codeOpen && role === "stage" && code ? (
         <div
-          className="absolute inset-0 z-50 flex items-center justify-center bg-ink/80 px-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/80 px-6 backdrop-blur-sm"
           onClick={() => setCodeOpen(false)}
         >
           <div
             role="dialog"
             aria-label="Pairing code"
             data-testid="code-center"
-            className="w-full max-w-sm rounded-[2rem] bg-white px-8 py-8 text-center"
+            className="w-full max-w-sm rounded-[2rem] bg-white px-7 py-7 text-center text-ink"
             onClick={(event) => event.stopPropagation()}
           >
-            <p className="text-xs tracking-[0.28em] text-ink/50 uppercase">This screen</p>
-            <p className="mt-3 font-display text-7xl leading-none tracking-[0.18em] text-ink">{code}</p>
-            <p className="mt-4 text-sm text-ink/70" data-testid="pair-card-status">
-              {linkPhase === "connecting"
-                ? "Connecting…"
-                : linked
-                  ? "Connected. On the same network this works better."
-                  : "Waiting for a phone"}
+            <p className="text-xs font-semibold tracking-[0.26em] text-ink/55 uppercase">This screen</p>
+            <p className="mt-2 font-display text-6xl leading-none font-semibold tracking-[0.18em] text-ink sm:text-7xl">
+              {code}
             </p>
-            {qr ? (
-              <img src={qr} alt={`Scan to control session ${code}`} className="mx-auto mt-6 block size-64" />
+            <p className="mt-3 text-sm text-ink/75" data-testid="pair-card-status">
+              {signalWarn && !linked
+                ? signalWarn
+                : linkPhase === "connecting"
+                  ? "Connecting…"
+                  : linked
+                    ? "Connected. Same Wi-Fi keeps motion smooth."
+                    : "Scan on a phone or type this code there."}
+            </p>
+            {signalWarn && !linked ? (
+              <button
+                type="button"
+                onClick={() => void window.__torus?.connect?.(code, "stage")}
+                className="mt-3 h-9 rounded-full bg-ink px-4 text-xs font-semibold tracking-[0.12em] text-bone uppercase"
+              >
+                Retry signaling
+              </button>
             ) : null}
-            <button
-              type="button"
-              onClick={() => setCodeOpen(false)}
-              className="mt-6 h-11 rounded-full px-6 text-xs tracking-[0.22em] text-ink/60 uppercase"
-            >
-              Close
-            </button>
+            {qr ? (
+              <img src={qr} alt={`Scan to control session ${code}`} className="mx-auto mt-5 block size-56 rounded-xl sm:size-64" />
+            ) : null}
+            <div className="mt-5 flex items-center justify-center gap-3">
+              {handheld ? (
+                <button
+                  type="button"
+                  onClick={playSolo}
+                  className="h-10 rounded-full border border-ink/20 px-4 text-xs font-semibold tracking-[0.14em] text-ink/75 uppercase"
+                >
+                  Stop hosting
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setCodeOpen(false)}
+                className="h-10 rounded-full px-5 text-xs font-semibold tracking-[0.2em] text-ink/65 uppercase"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
@@ -1930,14 +2969,14 @@ export function InstrumentApp() {
 
       {pairOpen ? (
         <div
-          className="absolute inset-0 z-50 flex items-center justify-center bg-ink px-6"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/85 px-6 backdrop-blur-sm"
           onClick={() => setPairOpen(false)}
         >
           <form
             role="dialog"
-            aria-label="Enter the pairing code"
+            aria-label="Pair with another screen"
             data-testid="pair-dialog"
-            className="w-full max-w-sm rounded-[2rem] bg-white px-8 py-8 text-center"
+            className="w-full max-w-sm rounded-[2rem] bg-white px-7 py-7 text-center text-ink"
             onClick={(event) => event.stopPropagation()}
             onSubmit={(event) => {
               event.preventDefault();
@@ -1946,30 +2985,54 @@ export function InstrumentApp() {
               if (join(raw)) setPairOpen(false);
             }}
           >
-            <p className="text-xs tracking-[0.28em] text-ink/50 uppercase">Computer code</p>
-            <p className="mt-3 text-sm text-ink/70">
-              Open this site on a computer, then type the four letters it shows.
+            <p className="text-xs font-semibold tracking-[0.26em] text-ink/55 uppercase">Pair controller</p>
+            <p className="mt-2.5 text-sm text-ink/75">
+              Open Torus on another screen and enter its four-character code to steer it with this device.
             </p>
             <input
               data-testid="pair-dialog-code"
               value={draft}
-              onChange={(event) => setDraft(event.target.value.toUpperCase())}
+              onChange={(event) => {
+                setLinkError("");
+                setDraft(normalizePairCode(event.target.value));
+              }}
               maxLength={4}
               autoCapitalize="characters"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="ABCD"
               aria-label="Pairing code"
-              className="mt-4 h-14 w-full rounded-2xl border border-ink/15 bg-bone px-3 text-center font-display text-4xl tracking-[0.28em] text-ink uppercase"
+              className="mt-4 h-14 w-full rounded-2xl border border-ink/20 bg-slate-100 px-3 text-center font-display text-3xl font-semibold tracking-[0.3em] text-ink uppercase placeholder:text-ink/25"
             />
-            <button type="submit" className="mt-4 h-11 rounded-full bg-ink px-6 text-sm text-bone">
-              Steer that screen
-            </button>
-            <button
-              type="button"
-              onClick={() => setPairOpen(false)}
-              className="mt-2 h-11 rounded-full px-6 text-xs tracking-[0.22em] text-ink/50 uppercase"
-            >
-              Close
-            </button>
-            {linkError ? <p className="mt-2 text-xs text-gold">{linkError}</p> : null}
+            {linkError ? (
+              <p role="alert" className="mt-2.5 text-xs font-medium text-rose-700">
+                {linkError}
+              </p>
+            ) : null}
+            <div className="mt-4 flex flex-col gap-2">
+              <button
+                type="submit"
+                className="h-11 w-full rounded-full bg-ink px-6 text-sm font-semibold text-bone"
+              >
+                Steer that screen
+              </button>
+              <button
+                type="button"
+                data-testid="host-code"
+                onClick={startHosting}
+                className="h-10 w-full rounded-full border border-ink/20 px-5 text-xs font-semibold tracking-[0.12em] text-ink/80 uppercase"
+              >
+                Show a code on this screen
+              </button>
+              <button
+                type="button"
+                onClick={() => setPairOpen(false)}
+                className="h-10 w-full rounded-full px-6 text-xs font-semibold tracking-[0.2em] text-ink/55 uppercase"
+              >
+                Keep playing solo
+              </button>
+            </div>
           </form>
         </div>
       ) : null}
@@ -1978,8 +3041,8 @@ export function InstrumentApp() {
         <div
           role="menu"
           data-testid="voice-menu"
-          aria-label={`Voice for the ${shapeName(specs[voiceMenu.index]?.shape)}`}
-          className="absolute z-50 flex gap-1 rounded-full p-1"
+          aria-label={`Options for the ${shapeName(specs[voiceMenu.index]?.shape)}`}
+          className="voice-popover neon-panel"
           style={{ left: voiceMenu.x, top: voiceMenu.y, ...groupStyle("#c084fc") }}
         >
           {INSTRUMENTS.map((id) => (
@@ -2002,99 +3065,122 @@ export function InstrumentApp() {
               <VoiceIcon id={id} />
             </button>
           ))}
+          {pinnedFlags[voiceMenu.index] ? (
+            <button
+              type="button"
+              role="menuitem"
+              aria-label="Drop free"
+              title="Drop free"
+              onClick={() => {
+                window.__torus?.unpinAt(voiceMenu.index);
+                setVoiceMenu(null);
+              }}
+              className="neon-key neon-amber"
+            >
+              <DropFreeIcon />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            aria-label="Remove shape"
+            title="Remove shape"
+            onClick={() => {
+              window.__torus?.removeAt(voiceMenu.index);
+              setVoiceMenu(null);
+            }}
+            className="neon-key neon-magenta"
+          >
+            <Xero name="cross-mark" />
+          </button>
         </div>
       ) : null}
 
       {infoOpen ? (
-        <div className="absolute inset-0 z-30 flex items-end justify-center bg-ink/70 sm:items-center">
-          <article className="max-h-[86%] w-full overflow-y-auto rounded-t-3xl border border-gold/30 bg-ink-2 px-6 py-6 text-bone sm:max-w-lg sm:rounded-3xl">
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-ink/78 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setInfoOpen(false)}
+        >
+          <article
+            role="dialog"
+            aria-label="About Torus"
+            className="max-h-[86dvh] w-full overflow-y-auto rounded-t-3xl border border-gold/35 bg-ink-2 px-6 py-6 text-bone sm:max-w-lg sm:rounded-3xl"
+            style={{ touchAction: "pan-y" }}
+            onClick={(event) => event.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-4">
-              <h1 className="font-display text-4xl leading-none text-gold">Torus</h1>
+              <h1 className="font-display text-4xl leading-none font-semibold text-gold">Torus</h1>
               <button
                 type="button"
                 aria-label="Close"
                 onClick={() => setInfoOpen(false)}
-                className="flex size-11 items-center justify-center rounded-full border border-bone/20 text-bone"
+                className="flex size-11 items-center justify-center rounded-full border border-bone/25 text-bone"
               >
                 <Xero name="cross-mark" />
               </button>
             </div>
             <div className="mt-5 space-y-5 text-sm leading-relaxed text-bone-dim">
               <section>
-                <h2 className="font-display text-2xl text-gold">Start</h2>
+                <h2 className="font-display text-xl font-semibold text-gold">Start</h2>
                 <p className="mt-1">
-                  The ring opens empty. The blinking shapes in the bottom corner drop one inside the glass, and the tone fades in.
+                  Tap Sphere, Prism, or Cube in the bottom corner to drop a shape from the top of the glass ring (up to nine). Sound starts automatically and follows each shape across the triangles.
                 </p>
               </section>
               <section>
-                <h2 className="font-display text-2xl text-gold">Inside</h2>
+                <h2 className="font-display text-xl font-semibold text-gold">Portrait, Tilt & Physics</h2>
                 <p className="mt-1">
-                  A shape stays in the tube. It falls with the tilt of the ring and rests on the
-                  inner surface. It does not float outside the glass. The note follows it as it
-                  rolls from triangle to triangle.
+                  In portrait mode on a phone, the ring opens standing vertical and sized to fit inside the screen with no pairing required. Shapes are rigid bodies simulated inside the hollow glass shell with Rapier. Tilting your phone shifts real 3D gravity across the tube—left, right, forward, or upside down—and gently tilts the glass. Use the Tilt pill to enable or toggle motion, and the crosshair button to recenter and recalibrate your holding angle.
                 </p>
               </section>
               <section>
-                <h2 className="font-display text-2xl text-gold">Move</h2>
+                <h2 className="font-display text-xl font-semibold text-gold">Thumbs & Zoom</h2>
                 <p className="mt-1">
-                  Drag the glass and keep pulling. The part under your hand follows. Pull down on the outside facing you and the ring rolls toward you. Pull down on the far inside and that edge goes down, so the ring rolls up and away. Pull the near rim up and it rolls away.
-                  Let go and it keeps spinning that way. Spin again to go faster, then it slows down. The lock in the top corner holds the speed it has right now. The sound button is beside it.
-                  The scroll wheel zooms. The ring can shrink until it is a quarter of the screen.
-                  Drag a shape onto a triangle and hold it there. It stays, that note holds, and the name stays above it.
-                  Drag the shape past the ring, or drag its button off the row, or select it and press delete, and it leaves.
-                  Two fingers slide the glass up or down. One finger up and the other down twists the glass the way the fingers turn. Pinch to zoom. One finger still turns it.
-                  On a phone, the screen fills the window. Hold it upright or sideways and the buttons stay put. When the phone is level, the glass eases back to level. Tilt and it follows.
-                  Left and right arrows change the spin by one percent. Up and down nudge the shapes.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-2xl text-gold">Sound</h2>
-                <p className="mt-1">
-                  Glass is a singing bowl, Mallet a soft bar, Air a flute, Bell a chime, and String a bowed tone.
-                  Each voice has its own color, and the shape uses that color.
-                  Choose a voice, then a shape, or the other way around. Hold a shape or a voice, or scroll on it, and a slider sets that shape’s volume.
-                  Tap that shape again in the row to silence it. The tone fades out, and fades back in when you turn it on.
+                  Drag anywhere on the screen with one finger or thumb to spin the torus; flick to keep it coasting, and tap the lock button to hold its speed. Use two fingers to pinch-zoom in and out, slide vertically, or twist to roll. You can also zoom one-handed with the + and − buttons (tap or hold), double-tap the background to jump between close-up and fit view, or use the scroll wheel / keyboard (+, −, 0, arrow keys).
                 </p>
                 <p className="mt-2">
-                  Chord 1 is the triangle under the shape. 2 adds the minor third. 3 is the fourth,
-                  the note, and the fifth. The slider sets how many triangles cover the torus.
+                  Drag a shape onto a triangle and release to pin that note in place. Tap a pinned shape (or tap Drop) to release it back to gravity. Hold a shape for quick voice/remove options, drag it past the ring, or tap × in the bottom strip to remove it.
                 </p>
               </section>
               <section>
-                <h2 className="font-display text-2xl text-gold">Screens</h2>
+                <h2 className="font-display text-xl font-semibold text-gold">Voices & Grid</h2>
                 <p className="mt-1">
-                  A computer shows a code. Click it to bring the code to the center. A phone enters that code and becomes the controller:
-                  the buttons sit in the middle of the screen and the ring stays on the computer. Move the phone and the computer’s ring follows.
-                  When the link comes up, both screens say they are connected. On the same network the motion stays smoother.
-                  The phone stays silent. If the phone drops, the sound fades, the ring returns to center, and the code comes back for the next person.
-                  Each computer has its own code, so several pairs can play at once. Mute on the phone quiets the computer too.
-                  The listen link is for everyone else. A phone used on its own does not join a room until you enter a code.
+                  Glass (bowl), Mallet (bar), Air (flute), Bell (chime), and String (bowed tone) each carry their own color. Pick a voice before or after adding a shape. Adjust volume or size in the bottom strip, or press and hold a shape chip for a fine vertical fader. Use the △ slider (4–36) to change triangle density and 1 / 2 / 3 to sound a single note, minor third, or minor triad.
                 </p>
               </section>
               <section>
-                <h2 className="font-display text-2xl text-gold">Where this comes from</h2>
+                <h2 className="font-display text-xl font-semibold text-gold">Pairing Screens</h2>
                 <p className="mt-1">
-                  The triangles are Áureo Puerta Carreño’s musical surface. The shapes are rigid
-                  bodies in{" "}
+                  A desktop opens with a four-character code (or pick “Show a code on this screen” inside the link dialog). Enter the code on a phone to steer that screen over WebRTC while keeping sound on the host screen. On a phone alone, Torus stays fully standalone and never requires a connection.
+                </p>
+              </section>
+              <section>
+                <h2 className="font-display text-xl font-semibold text-gold">Credits</h2>
+                <p className="mt-1">
+                  Musical tiling from Áureo Puerta Carreño’s{" "}
+                  <a className="text-gold underline" href="https://doi.org/10.5281/zenodo.24096984">
+                    preprint
+                  </a>
+                  . Physics by{" "}
                   <a className="text-gold underline" href="https://github.com/dimforge/rapier">
                     Rapier
                   </a>
-                  , held inside the glass. The icons are{" "}
+                  . Icons by{" "}
                   <a className="text-gold underline" href="https://github.com/maximusmaximus/xeroemoji">
                     Xero Emoji
-                  </a>{" "}
-                  by Max Infeld.
+                  </a>
+                  .
                 </p>
               </section>
             </div>
 
             {role === "stage" ? (
               <p className="mt-5 text-sm text-gold">
-                This screen’s code is {code}. One phone controls it.
+                This screen’s code is <strong className="tracking-[0.2em]">{code}</strong>.{" "}
+                {signalWarn ? <span className="text-amber">{signalWarn}</span> : "One phone controls it."}
               </p>
             ) : (
               <form
-                className="mt-5 flex gap-2"
+                className="mt-5 flex flex-wrap gap-2"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const field = event.currentTarget.querySelector("input");
@@ -2104,21 +3190,33 @@ export function InstrumentApp() {
                 <input
                   data-testid="pair-code"
                   value={draft}
-                  onChange={(event) => setDraft(event.target.value.toUpperCase())}
+                  onChange={(event) => {
+                    setLinkError("");
+                    setDraft(normalizePairCode(event.target.value));
+                  }}
                   maxLength={4}
                   autoCapitalize="characters"
+                  placeholder="ABCD"
                   aria-label="Pairing code"
-                  className="h-12 w-28 rounded-2xl border border-bone/20 bg-ink px-3 tracking-[0.3em] text-bone uppercase"
+                  className="h-12 w-28 rounded-2xl border border-bone/25 bg-ink px-3 text-center font-semibold tracking-[0.28em] text-bone uppercase"
                 />
-                <button type="submit" className="h-12 rounded-full bg-ice px-4 text-sm text-ink">
+                <button type="submit" className="h-12 rounded-full bg-ice px-5 text-sm font-semibold text-ink">
                   Drive that screen
                 </button>
-                {linked ? <span className="self-center text-xs text-ice">linked</span> : null}
+                {linked ? (
+                  <button
+                    type="button"
+                    onClick={playSolo}
+                    className="h-12 rounded-full border border-amber/70 px-4 text-xs font-semibold tracking-[0.1em] text-amber uppercase"
+                  >
+                    Play solo
+                  </button>
+                ) : null}
               </form>
             )}
-            {linkError ? <p className="mt-2 text-xs text-gold">{linkError}</p> : null}
+            {linkError ? <p className="mt-2 text-xs text-amber">{linkError}</p> : null}
 
-            <ul className="mt-6 space-y-2 text-sm">
+            <ul className="mt-6 flex flex-wrap gap-x-4 gap-y-2 text-sm">
               <li>
                 <a className="text-gold underline" href="https://doi.org/10.5281/zenodo.24096984">
                   The paper
@@ -2143,7 +3241,7 @@ export function InstrumentApp() {
                 </a>
               </li>
             </ul>
-            <p className="mt-6 font-display text-xl text-bone">
+            <p className="mt-6 font-display text-lg text-bone">
               Made in SF with ❤️ by{" "}
               <a className="text-gold" href="https://maxi.grok.me">
                 maxi.grok.me
