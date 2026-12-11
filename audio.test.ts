@@ -21,8 +21,20 @@ describe("audio staging & spatial mapping", () => {
     assert.ok(desktopPeak >= 0.07 && desktopPeak <= 0.2, `unexpected desktop peak: ${desktopPeak}`);
     assert.ok(mobile.ceilingGain < 1, "post-limiter trim should leave headroom");
     assert.ok(mobilePeak > desktopPeak * 2, "mobile baseline should exceed desktop baseline");
-    assert.ok(mobile.highpassHz >= 80 && mobile.presenceDb > 0, "mobile chain should include speaker EQ");
-    assert.ok(desktop.reverbReturn > mobile.reverbReturn, "desktop hall return should exceed mobile speaker return");
+    assert.ok(mobile.highpassHz >= 80 && mobile.presenceDb > 0, "mobile speaker off mode should include speaker EQ");
+    assert.equal(mobile.reverbReturn, 0, "mobile speaker off mode stays dry");
+    assert.ok(desktop.reverbReturn > 0.3, "desktop wide mode includes glass-hall return");
+
+    // Enabling 3D Wide or 3D Inside on a phone switches to full-range binaural HRTF earbud tuning.
+    const earbudsWide = audioStagingFor(true, "wide");
+    const earbudsInside = audioStagingFor(true, "inside");
+    for (const buds of [earbudsWide, earbudsInside]) {
+      assert.equal(buds.panningModel, "HRTF");
+      assert.equal(buds.highpassHz, 28);
+      assert.equal(buds.presenceDb, 0);
+      assert.equal(buds.reverbReturn, desktop.reverbReturn);
+      assert.ok(buds.voiceScale < mobile.voiceScale, "earbud mode lowers gain from phone-speaker drive");
+    }
   });
 
   it("keeps touchscreen laptops and wide tablets on the desktop HRTF profile", () => {

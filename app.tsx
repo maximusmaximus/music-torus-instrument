@@ -2736,10 +2736,8 @@ export function InstrumentApp() {
     );
   };
 
-  const cycleSpatial = () => {
+  const selectSpatial = (next: SpatialMode) => {
     unlockRef.current(false);
-    const idx = SPATIAL_MODES.indexOf(spatialRef.current);
-    const next = SPATIAL_MODES[(idx + 1) % SPATIAL_MODES.length] ?? "wide";
     spatialSavedRef.current = true;
     spatialRef.current = next;
     setSpatial(next);
@@ -2749,6 +2747,11 @@ export function InstrumentApp() {
     } catch {
       /* private mode */
     }
+  };
+
+  const cycleSpatial = () => {
+    const idx = SPATIAL_MODES.indexOf(spatialRef.current);
+    selectSpatial(SPATIAL_MODES[(idx + 1) % SPATIAL_MODES.length] ?? "wide");
   };
 
   const renderSpatialButton = (isPad: boolean) => {
@@ -3735,6 +3738,73 @@ export function InstrumentApp() {
               </a>
             </div>
             <div className="mt-5 space-y-5 text-sm leading-relaxed text-bone-dim">
+              {controlling ? null : (
+                <section
+                  data-testid="info-spatial-section"
+                  className="rounded-2xl border border-violet/45 bg-ink-2/90 p-3.5 shadow-[inset_0_0_16px_rgba(192,132,252,0.12)]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-base font-semibold tracking-wide text-bone">
+                      Spatial Audio
+                    </h2>
+                    <span className="text-[11px] font-semibold tracking-[0.12em] text-violet uppercase">
+                      {spatial === "off"
+                        ? compactSpeaker
+                          ? "Phone speaker"
+                          : "Dry centered"
+                        : compactSpeaker
+                          ? "Earbuds · HRTF"
+                          : "Binaural · HRTF"}
+                    </span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="Spatial audio mode"
+                    className="mt-2.5 grid grid-cols-3 gap-2"
+                  >
+                    {(
+                      [
+                        { mode: "off", title: "Off", sub: compactSpeaker ? "Speaker" : "Dry" },
+                        { mode: "wide", title: "3D Wide", sub: "Stage" },
+                        { mode: "inside", title: "3D Inside", sub: "360° Ring" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = spatial === opt.mode;
+                      const activeCls =
+                        opt.mode === "inside"
+                          ? "border-magenta bg-magenta/22 text-bone shadow-[0_0_16px_rgba(255,43,214,0.48)]"
+                          : opt.mode === "wide"
+                            ? "border-violet bg-violet/24 text-bone shadow-[0_0_14px_rgba(192,132,252,0.45)]"
+                            : "border-cyan bg-cyan/18 text-bone shadow-[0_0_12px_rgba(61,255,242,0.35)]";
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          data-testid={`info-spatial-${opt.mode}`}
+                          onClick={() => selectSpatial(opt.mode)}
+                          className={
+                            "flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl border px-2 py-2 text-center transition " +
+                            (active
+                              ? activeCls
+                              : "border-bone/18 bg-ink/70 text-bone-dim hover:border-bone/40 hover:text-bone")
+                          }
+                        >
+                          <SpatialIcon mode={opt.mode} />
+                          <span className="text-xs font-bold tracking-[0.05em] uppercase">{opt.title}</span>
+                          <span className="text-[10px] leading-none opacity-80">{opt.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2.5 text-xs leading-snug text-bone-dim">
+                    {compactSpeaker
+                      ? "Off uses loud phone-speaker tuning. Switch to 3D Wide or 3D Inside with earbuds or headphones for full-range bass (28 Hz), binaural HRTF orbit, zoom depth, and glass-hall reverb."
+                      : "Binaural HRTF widens the soundfield with zoom-linked depth and glass-hall reverb. For sharpest 3D Inside placement on earbuds, use regular stereo rather than OS Spatialize Stereo."}
+                  </p>
+                </section>
+              )}
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Start</h2>
                 <p className="mt-1">
