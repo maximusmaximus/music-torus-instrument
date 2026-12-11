@@ -159,6 +159,7 @@ export class SpatialEngine {
   sampleRate = 0;
   private voices: Voice[] = [];
   private master: GainNode | null = null;
+  private previewState: { layer: Layer; filter: BiquadFilterNode; timer: number } | null = null;
   private waves = new Map<InstrumentId, PeriodicWave>();
   private volumes: number[] = [0.8, 0.8, 0.8];
   private hd = true;
@@ -516,7 +517,45 @@ export class SpatialEngine {
     }
   }
 
+  private stopPreview(): void {
+    const active = this.previewState;
+    if (!active) return;
+    this.previewState = null;
+    window.clearTimeout(active.timer);
+    this.stopLayer(active.layer, this.ctx?.currentTime ?? 0);
+    window.setTimeout(() => {
+      try {
+        active.filter.disconnect();
+      } catch {
+        /* already gone */
+      }
+    }, 600);
+  }
+
+  /** Play a short single-note chime so users can audition a voice before placing a shape. */
+  preview(instrument: InstrumentId, midi = 62, durationMs = 260): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (!ctx || !master || this.silenced || this.muted) return;
+    this.stopPreview();
+    const layer = this.buildLayer([midi], instrument);
+    if (!layer) return;
+    const profile = VOICE_PROFILES[instrument] ?? VOICE_PROFILES.glass;
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = Math.max(420, this.brightness() * (profile.cutoffScale ?? 1));
+    filter.Q.value = profile.resonance ?? 0.55;
+    layer.bus.connect(filter);
+    filter.connect(master);
+    const now = ctx.currentTime;
+    layer.bus.gain.setValueAtTime(0, now);
+    layer.bus.gain.setTargetAtTime(0.11, now, Math.min(profile.attack ?? 0.045, 0.06));
+    const timer = window.setTimeout(() => this.stopPreview(), durationMs);
+    this.previewState = { layer, filter, timer };
+  }
+
   dispose(): void {
+    this.stopPreview();
     const now = this.ctx?.currentTime ?? 0;
     for (const voice of this.voices) this.stopOscs(voice, now);
     void this.ctx?.close();
