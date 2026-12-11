@@ -47,6 +47,10 @@ export class SpatialEngine {
   private silenced = false;
   private muted = false;
 
+  isRunning(): boolean {
+    return this.ctx?.state === "running";
+  }
+
   async unlock(): Promise<void> {
     if (typeof window === "undefined") return;
     if (!this.ctx) {

@@ -32,6 +32,7 @@ import {
 } from "./motion";
 import {
   classifySignalingStatus,
+  describeTransport,
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
@@ -419,6 +420,9 @@ export function InstrumentApp() {
   const [draft, setDraft] = useState("");
   const [linked, setLinked] = useState(false);
   const [linkPhase, setLinkPhase] = useState<"off" | "connecting" | "connected">("off");
+  const [linkVia, setLinkVia] = useState<"direct" | "relay" | null>(null);
+  const [audioLocked, setAudioLocked] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [pairNote, setPairNote] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [signalWarn, setSignalWarn] = useState("");
@@ -564,10 +568,17 @@ export function InstrumentApp() {
   }, [role, code]);
 
   useEffect(() => {
-    if (!booted || joinedRef.current) return;
+    if (!copiedLink) return;
+    const id = window.setTimeout(() => setCopiedLink(false), 2000);
+    return () => window.clearTimeout(id);
+  }, [copiedLink]);
+
+  useEffect(() => {
+    if (joinedRef.current) return;
     if (role === "solo" || code.length < 4) return;
+    if (!window.__torus?.connect) return;
     joinedRef.current = true;
-    void window.__torus?.connect?.(code, role);
+    void window.__torus.connect(code, role);
   }, [booted, role, code]);
 
   useEffect(() => {
@@ -653,15 +664,19 @@ export function InstrumentApp() {
     let lastSend = 0;
     let raf = 0;
     let disposed = false;
+    let bootedLocal = false;
+    let lastAudioLocked = false;
     const audio = new SpatialEngine();
     let view: TorusView | null = null;
     let cavity: CavityWorld | null = null;
     let room: RoomClient | null = null;
+    let activeTarget: { code: string; role: PairRole } | null = null;
     let connectSeq = 0;
     let signalingOk = false;
     let probeTimer: number | null = null;
     let timeoutTimer: number | null = null;
     let seatTimer: number | null = null;
+    let keepaliveTimer: number | null = null;
     let latestPeers: RoomPeer[] = [];
     const lastHeardByPeer = new Map<string, number>();
     const lastStateByPeer = new Map<string, number>();
@@ -1010,6 +1025,10 @@ export function InstrumentApp() {
         window.clearInterval(seatTimer);
         seatTimer = null;
       }
+      if (keepaliveTimer !== null) {
+        window.clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
       if (dropTimer !== null) {
         window.clearTimeout(dropTimer);
         dropTimer = null;
@@ -1046,6 +1065,46 @@ export function InstrumentApp() {
       linkedRef.current = false;
       resumeAfterDrop();
       setLinked(false);
+      setLinkVia(null);
+    };
+
+    const buildWireState = (display: Vec3[] | null): WireState => ({
+      v: 1,
+      inserted: insert,
+      merge: mergeRef.current,
+      detail: detailRef.current,
+      yaw: orbit.yaw,
+      pitch: orbit.pitch,
+      vy: spin.vy,
+      vp: spin.vp,
+      lift,
+      roll: orbit.roll,
+      muted: muteRef.current,
+      probes: bodies.map((body, i) => ({
+        u: body.u,
+        v: body.v,
+        vu: body.vu,
+        vv: body.vv,
+        shape: specsRef.current[i]?.shape ?? "sphere",
+        scale: specsRef.current[i]?.scale ?? 1,
+        on: specsRef.current[i]?.on === true,
+        vol: specsRef.current[i]?.volume ?? 0.8,
+        instrument: specsRef.current[i]?.instrument ?? instrumentFor(specsRef.current[i]?.shape ?? "sphere"),
+        hx: shelves[i]?.x ?? (i - 1) * 1.2,
+        hy: shelves[i]?.y ?? defaultShelf(Math.min(i, 2)).y,
+        x: display?.[i]?.x ?? null,
+        y: display?.[i]?.y ?? null,
+        z: display?.[i]?.z ?? null,
+      })),
+    });
+
+    const pushHandPacket = (client: RoomClient, now: number) => {
+      lastSend = now;
+      if (bootedLocal || specsRef.current.length > 0) {
+        client.broadcast(encodeState(buildWireState(null)));
+      } else {
+        client.broadcast({ kind: "ack" });
+      }
     };
 
     const sendSeat = (client: RoomClient, seatId: string) => {
@@ -1093,6 +1152,7 @@ export function InstrumentApp() {
         }
         linkedRef.current = false;
         setLinked(false);
+        setLinkVia(null);
         setLinkPhase("off");
         setPairNote(false);
         remote.state = null;
@@ -1109,32 +1169,38 @@ export function InstrumentApp() {
         } else {
           setLinkError("Connection dropped. Tap Retry, pick another code, or play solo here.");
         }
-      }, 1500);
+      }, 5000);
     };
 
     const evaluatePeersNow = (client: RoomClient, name: PairRole, now: number, challengerId?: string) => {
-      const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, now);
+      const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, now, { relayAvailable: signalingOk });
+      setLinkVia(describeTransport(name, latestPeers, lastHeardByPeer, now));
       if (name === "stage") {
         const nextSeat = selectDriverSeat(seatRef.current, summary.liveIds, lastStateByPeer, now, challengerId);
         const seatChanged = nextSeat !== seatRef.current;
         seatRef.current = nextSeat;
         if (seatChanged || (summary.liveIds.length > 0 && !challengerId)) {
           sendSeat(client, nextSeat);
+        } else if (summary.liveIds.length === 0 && summary.hasTargetRoster) {
+          client.broadcast({ kind: "ack" });
         }
         syncLinked(summary.liveIds.length, name);
         if (summary.liveIds.length === 0) {
           if (summary.pending) setLinkPhase("connecting");
           else if (!linkedRef.current) setLinkPhase("off");
           if (summary.blocked) {
-            setSignalWarn("A phone reached the room but WebRTC was blocked. Try the same Wi-Fi.");
+            setSignalWarn("A phone reached the room but the relay isn’t answering yet. Tap Retry signaling.");
           }
         }
       } else {
+        if (name === "hand" && drivingRef.current && summary.hasTargetRoster && now - lastSend > 180) {
+          pushHandPacket(client, now);
+        }
         syncLinked(summary.liveIds.length, name);
         if (summary.liveIds.length === 0) {
           if (summary.blocked) {
             setLinkPhase("off");
-            setLinkError("Blocked by network firewall (WebRTC). Put both devices on the same Wi-Fi and retry.");
+            setLinkError("Direct link was blocked and the cloud relay didn’t answer. Check your connection and retry.");
           } else if (summary.pending && !linkedRef.current) {
             setLinkPhase("connecting");
           }
@@ -1144,6 +1210,7 @@ export function InstrumentApp() {
 
     const disconnect = () => {
       connectSeq += 1;
+      activeTarget = null;
       room?.close();
       room = null;
       resetLinkState();
@@ -1201,6 +1268,7 @@ export function InstrumentApp() {
       const roomCode = normalizePairCode(rawCode);
       if (roomCode.length < 4 || name === "solo") return;
       const seq = ++connectSeq;
+      activeTarget = { code: roomCode, role: name };
       room?.close();
       room = null;
       resetLinkState();
@@ -1233,6 +1301,7 @@ export function InstrumentApp() {
             if (disposed || seq !== connectSeq) return;
             signalingOk = true;
             setSignalWarn("");
+            evaluatePeersNow(next, name, performance.now());
           },
           onPeersChanged: (peers) => {
             if (disposed || seq !== connectSeq) return;
@@ -1295,20 +1364,30 @@ export function InstrumentApp() {
             if (seatRef.current && handCount > 0) sendSeat(next, seatRef.current);
           }, 1200);
         } else {
+          if (name === "hand") {
+            keepaliveTimer = window.setInterval(() => {
+              if (disposed || seq !== connectSeq || room !== next) return;
+              if (roleRef.current !== "hand" || !drivingRef.current) return;
+              const now = performance.now();
+              if (now - lastSend >= 220) pushHandPacket(next, now);
+            }, 220);
+          }
           timeoutTimer = window.setTimeout(() => {
             if (disposed || seq !== connectSeq || linkedRef.current) return;
             if (!signalingOk) {
               void probeSignaling(roomCode, selfId, name, seq);
               return;
             }
-            const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, performance.now());
+            const summary = evaluateRoomPeers(name, latestPeers, lastHeardByPeer, performance.now(), {
+              relayAvailable: signalingOk,
+            });
             setLinkPhase("off");
             setLinkError(
               summary.hasTargetRoster
-                ? "Connected to room, but peer link stalled. Put both devices on the same Wi-Fi and retry."
-                : `No screen answered code ${roomCode}. Check the four letters on the other device and retry.`,
+                ? "Connected to the room, but the other screen didn’t answer. Keep both tabs on this URL and retry."
+                : `No screen answered code ${roomCode}. Check the four letters (and that both devices use this same link) and retry.`,
             );
-          }, 12000);
+          }, 15000);
         }
         await next.join();
       } catch {
@@ -1344,7 +1423,7 @@ export function InstrumentApp() {
       const follow =
         (roleRef.current === "stage" || roleRef.current === "ear" || (roleRef.current === "hand" && !drivingRef.current)) &&
         remote.state &&
-        now - remote.at < 1400 &&
+        now - remote.at < 5000 &&
         (!seatRef.current || remote.from === seatRef.current);
       let display: Vec3[] | null = null;
       if (follow && remote.state) {
@@ -1569,38 +1648,20 @@ export function InstrumentApp() {
       );
       paintLights(pcs);
 
+      const nextAudioLocked =
+        roleRef.current !== "hand" &&
+        linkedRef.current &&
+        specsRef.current.length > 0 &&
+        !effectiveMute &&
+        !audio.isRunning();
+      if (nextAudioLocked !== lastAudioLocked) {
+        lastAudioLocked = nextAudioLocked;
+        setAudioLocked(nextAudioLocked);
+      }
+
       if (room && tracking && now - lastSend > 40) {
         lastSend = now;
-        const wire: WireState = {
-          v: 1,
-          inserted: insert,
-          merge: mergeRef.current,
-          detail: detailRef.current,
-          yaw: orbit.yaw,
-          pitch: orbit.pitch,
-          vy: spin.vy,
-          vp: spin.vp,
-          lift,
-          roll: orbit.roll,
-          muted: muteRef.current,
-          probes: bodies.map((body, i) => ({
-            u: body.u,
-            v: body.v,
-            vu: body.vu,
-            vv: body.vv,
-            shape: specsRef.current[i]?.shape ?? "sphere",
-            scale: specsRef.current[i]?.scale ?? 1,
-            on: specsRef.current[i]?.on === true,
-            vol: specsRef.current[i]?.volume ?? 0.8,
-            instrument: specsRef.current[i]?.instrument ?? instrumentFor(specsRef.current[i]?.shape ?? "sphere"),
-            hx: shelves[i]?.x ?? (i - 1) * 1.2,
-            hy: shelves[i]?.y ?? defaultShelf(Math.min(i, 2)).y,
-            x: display?.[i]?.x ?? null,
-            y: display?.[i]?.y ?? null,
-            z: display?.[i]?.z ?? null,
-          })),
-        };
-        room.broadcast(encodeState(wire));
+        room.broadcast(encodeState(buildWireState(display)));
       }
       raf = requestAnimationFrame(frame);
     };
@@ -1787,6 +1848,7 @@ export function InstrumentApp() {
       } catch {
         cavity = null;
       }
+      bootedLocal = true;
       if (window.__torus) window.__torus.ready = true;
       setBooted(true);
       raf = requestAnimationFrame(frame);
@@ -2107,12 +2169,26 @@ export function InstrumentApp() {
       endOrbit(false);
     };
 
+    const reconnectIfNeeded = () => {
+      if (disposed || room || !activeTarget) return;
+      void connect(activeTarget.code, activeTarget.role);
+    };
+
     const onVisibility = () => {
       if (document.hidden) resetPointers();
+      else reconnectIfNeeded();
     };
 
     const onPageHide = () => {
-      room?.close();
+      if (!room) return;
+      connectSeq += 1;
+      room.close();
+      room = null;
+      resetLinkState();
+    };
+
+    const onPageShow = () => {
+      reconnectIfNeeded();
     };
 
     const wheel = (event: WheelEvent) => {
@@ -2143,7 +2219,14 @@ export function InstrumentApp() {
     };
 
     const eatEvent = (event: Event) => event.preventDefault();
-    const wakeAudio = () => void audio.unlock();
+    const wakeAudio = () => {
+      void audio.unlock().then(() => {
+        if (!disposed && audio.isRunning() && lastAudioLocked) {
+          lastAudioLocked = false;
+          setAudioLocked(false);
+        }
+      });
+    };
 
     root?.addEventListener("pointerdown", down);
     root?.addEventListener("gesturestart", eatEvent, { passive: false } as AddEventListenerOptions);
@@ -2155,6 +2238,7 @@ export function InstrumentApp() {
     window.addEventListener("blur", resetPointers);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
     window.addEventListener("click", wakeAudio, true);
     canvas.addEventListener("contextmenu", eatEvent);
     window.addEventListener("wheel", wheel, { passive: false });
@@ -2178,6 +2262,7 @@ export function InstrumentApp() {
       window.removeEventListener("blur", resetPointers);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("click", wakeAudio, true);
       window.removeEventListener("wheel", wheel);
       canvas.removeEventListener("contextmenu", eatEvent);
@@ -2351,6 +2436,21 @@ export function InstrumentApp() {
 
   const playSolo = () => {
     window.__torus?.disconnect?.();
+  };
+
+  const copyPairLink = () => {
+    if (code.length < 4) return;
+    const shareUrl = `${window.location.origin}${window.location.pathname}?control=${code}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(shareUrl)
+        .then(() => setCopiedLink(true))
+        .catch(() => {
+          window.prompt("Copy pairing link:", shareUrl);
+        });
+    } else {
+      window.prompt("Copy pairing link:", shareUrl);
+    }
   };
 
   const holdZoomProps = (dir: -1 | 1) => ({
@@ -2783,9 +2883,10 @@ export function InstrumentApp() {
         >
           <div className="hand-grid">
             <div className="hand-bar">
-              <span className="hand-badge">
+              <span className="hand-badge" data-testid="hand-badge" data-via={linkVia ?? ""}>
                 <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
                 Linked · {code}
+                {linkVia === "direct" ? " · Direct" : linkVia === "relay" ? " · Relay" : ""}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -2833,6 +2934,17 @@ export function InstrumentApp() {
 
           <header data-dock className={"chrome-top" + (canFs ? " has-fs" : "")}>
             <div className="chrome-top-row">{renderSession(false)}</div>
+            {audioLocked ? (
+              <button
+                type="button"
+                data-testid="enable-sound"
+                onClick={() => unlockRef.current(false)}
+                className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-lime/70 bg-ink/90 px-3.5 py-1 text-xs font-semibold tracking-wide text-lime shadow-[0_0_16px_rgba(214,255,58,0.28)]"
+              >
+                <Xero name="speaker-high-volume" />
+                Tap to enable sound
+              </button>
+            ) : null}
             {tiltNotice ? (
               <p role="status" className="mt-1.5 inline-block rounded-full border border-amber/60 bg-ink/90 px-3 py-1 text-xs text-amber">
                 {tiltNotice}
@@ -2984,7 +3096,7 @@ export function InstrumentApp() {
             <>
               <Xero name="hourglass-not-done" className="animate-spin" />
               <span className="pair-status-title">Connecting{code ? ` ${code}` : ""}</span>
-              <span className="text-xs text-bone-dim">Keep both screens open on the same Wi-Fi.</span>
+              <span className="text-xs text-bone-dim">Works on Wi-Fi or cellular — keep both screens open.</span>
               {showHandCard ? (
                 <div className="pair-actions">
                   <button
@@ -3035,8 +3147,10 @@ export function InstrumentApp() {
                 : linkPhase === "connecting"
                   ? "Connecting…"
                   : linked
-                    ? "Connected. Same Wi-Fi keeps motion smooth."
-                    : "Scan on a phone or type this code there."}
+                    ? linkVia === "direct"
+                      ? "Connected · direct peer link."
+                      : "Connected · cloud relay (Wi-Fi or cellular)."
+                    : "Scan on a phone or type this code there. Works on Wi-Fi or cellular."}
             </p>
             {signalWarn && !linked ? (
               <button
@@ -3050,7 +3164,15 @@ export function InstrumentApp() {
             {qr ? (
               <img src={qr} alt={`Scan to control session ${code}`} className="mx-auto mt-5 block size-56 rounded-xl sm:size-64" />
             ) : null}
-            <div className="mt-5 flex items-center justify-center gap-3">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                data-testid="copy-pair-link"
+                onClick={copyPairLink}
+                className="h-10 rounded-full border border-ink/20 px-4 text-xs font-semibold tracking-[0.14em] text-ink/85 uppercase"
+              >
+                {copiedLink ? "Copied!" : "Copy link"}
+              </button>
               {handheld ? (
                 <button
                   type="button"
