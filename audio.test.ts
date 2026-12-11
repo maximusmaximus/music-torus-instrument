@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   audioStagingFor,
+  binauralMixForVoice,
   isCompactSpeakerDevice,
   isSpatialMode,
   listenerForZoom,
   mapSpatialVoice,
+  polyphonyHeadroom,
 } from "./audio.ts";
 
 describe("audio staging & spatial mapping", () => {
@@ -89,5 +91,40 @@ describe("audio staging & spatial mapping", () => {
     assert.deepEqual(offVoice.pos, { x: 0, y: 0, z: 0.8 });
     assert.equal(offVoice.wetSend, 0);
     assert.equal(offVoice.brightnessScale, 1);
+  });
+
+  it("scales polyphony headroom smoothly while preserving solo speaker loudness", () => {
+    assert.equal(polyphonyHeadroom(1), 1);
+    assert.equal(polyphonyHeadroom(0), 1);
+    assert.equal(polyphonyHeadroom(Number.NaN), 1);
+    const h3 = polyphonyHeadroom(3);
+    const h6 = polyphonyHeadroom(6);
+    const h9 = polyphonyHeadroom(9);
+    assert.ok(h3 < 1 && h6 < h3 && h9 < h6, "headroom should drop monotonically with voice count");
+    assert.ok(h9 >= 0.45 && h9 <= 0.6, `9-voice headroom should give ~5-6 dB margin, got ${h9}`);
+  });
+
+  it("computes continuous ITD, ILD, head-shadow, and rear pinna cues for binaural spatializer", () => {
+    const off = binauralMixForVoice({ x: 2.35, y: 0, z: 0 }, { x: 0, y: 0, z: 4 }, "off", 10000);
+    assert.equal(off.delayL, off.delayR);
+    assert.equal(off.gainL, off.gainR);
+    assert.equal(off.shadowL, off.shadowR);
+    assert.equal(off.wetSend, 0);
+
+    const listenerWide = listenerForZoom(12, 12, "wide").pos;
+    const rightWide = binauralMixForVoice({ x: 2.35, y: 0, z: 0 }, listenerWide, "wide", 10000);
+    const leftWide = binauralMixForVoice({ x: -2.35, y: 0, z: 0 }, listenerWide, "wide", 10000);
+    assert.ok(rightWide.delayL > rightWide.delayR + 0.00025, "right source should reach right ear first (ITD)");
+    assert.ok(rightWide.gainR > rightWide.gainL, "right source should be louder in right ear (ILD)");
+    assert.ok(rightWide.shadowL < rightWide.shadowR, "right source should apply head shadow to left ear");
+    assert.ok(Math.abs(leftWide.delayR - rightWide.delayL) < 1e-6, "left/right ITD should be symmetric");
+    assert.ok(Math.abs(leftWide.gainL - rightWide.gainR) < 1e-6, "left/right ILD should be symmetric");
+
+    const listenerIn = listenerForZoom(12, 12, "inside").pos;
+    const aheadIn = binauralMixForVoice({ x: 0, y: 0, z: -2.3 }, listenerIn, "inside", 10000);
+    const behindIn = binauralMixForVoice({ x: 0, y: 0, z: 2.3 }, listenerIn, "inside", 10000);
+    assert.ok(behindIn.shadowL < aheadIn.shadowL, "rear source in 3D Inside should darken pinna filter");
+    const rightIn = binauralMixForVoice({ x: 2.35, y: 0, z: 0 }, listenerIn, "inside", 10000);
+    assert.ok(rightIn.delayL - rightIn.delayR > rightWide.delayL - rightWide.delayR, "3D Inside should widen ITD");
   });
 });

@@ -2081,6 +2081,18 @@
   color: #ffb8f0;
 }
 
+.preset-tag.is-tilt {
+  border-color: rgb(61 255 242 / 0.58);
+  background: rgb(61 255 242 / 0.16);
+  color: #7dfff6;
+}
+
+.preset-tag.is-key {
+  border-color: rgb(192 132 252 / 0.48);
+  background: rgb(192 132 252 / 0.14);
+  color: #e2c6ff;
+}
+
 .preset-tag.is-num {
   border-color: rgb(61 255 242 / 0.35);
   color: #3dfff2;

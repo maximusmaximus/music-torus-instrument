@@ -213,7 +213,7 @@ export class TorusView {
       typeof window !== "undefined" &&
       (window.matchMedia?.("(pointer: coarse)").matches ||
         Math.min(window.innerWidth, window.innerHeight) <= 540);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 2 : 3));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ReinhardToneMapping;
     renderer.toneMappingExposure = 1.68;
@@ -715,16 +715,13 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
         attenuationColor: color,
         attenuationDistance: 0.16,
         emissive: color,
-        emissiveIntensity: 2.4,
+        emissiveIntensity: 2.85,
         clearcoat: 1,
         clearcoatRoughness: 0.03,
         envMapIntensity: 1.7,
         transparent: true,
       });
       const mesh = new THREE.Mesh(geo, material);
-      const glow = new THREE.PointLight(color, 2.2, 1.7, 2);
-      glow.name = "probe-glow";
-      mesh.add(glow);
       mesh.userData.shape = spec.shape;
       mesh.userData.hue = color.getHex();
       mesh.userData.roll = new THREE.Quaternion();
@@ -870,13 +867,9 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
         mat.color.setHex(hex);
         mat.emissive.setHex(hex);
         mat.attenuationColor.setHex(hex);
-        const lamp = mesh.getObjectByName("probe-glow");
-        if (lamp instanceof THREE.PointLight) lamp.color.setHex(hex);
       }
-      const hot = !spec.on ? 0.2 : i === this.held ? 4.2 : i === this.slot ? 3.3 : 2.4;
+      const hot = !spec.on ? 0.2 : i === this.held ? 4.6 : i === this.slot ? 3.8 : 2.85;
       mat.emissiveIntensity = hot;
-      const glow = mesh.getObjectByName("probe-glow");
-      if (glow instanceof THREE.PointLight) glow.intensity = spec.on ? hot * 0.7 : 0;
       const radius = shapeRadius(spec.shape, spec.scale);
       const local = locals?.[i] ?? cavityAnchor(body.u, body.v, radius);
       this.camLocal.set(local.x, local.y, local.z);

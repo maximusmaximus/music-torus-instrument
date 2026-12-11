@@ -13,21 +13,38 @@ export type Vec3Point = { x: number; y: number; z: number };
 
 type Layer = {
   bus: GainNode;
+  slotGains: GainNode[];
   groups: OscillatorNode[][];
   octave: number;
+  baseShareGain: number;
 };
 
 type Voice = {
   gain: GainNode;
-  panner: PannerNode;
-  wetSend: GainNode;
   filter: BiquadFilterNode;
+  delayL: DelayNode;
+  delayR: DelayNode;
+  shadowL: BiquadFilterNode;
+  shadowR: BiquadFilterNode;
+  panL: GainNode;
+  panR: GainNode;
+  merger: ChannelMergerNode;
+  wetSend: GainNode;
   layer: Layer | null;
   chord: string;
   level: number;
   instrument: InstrumentId;
   holdKey: string;
   holdAt: number;
+  lastDelayL: number;
+  lastDelayR: number;
+  lastGainL: number;
+  lastGainR: number;
+  lastShadowL: number;
+  lastShadowR: number;
+  lastWet: number;
+  lastCut: number;
+  lastQ: number;
 };
 
 type VoiceProfile = {
@@ -161,6 +178,122 @@ const NOTE_HOLD = 0.09;
 function clamp(n: number, lo: number, hi: number): number {
   if (!Number.isFinite(n)) return lo;
   return Math.min(hi, Math.max(lo, n));
+}
+
+/** Smoothly glide an AudioParam without cancelling ongoing trajectories (C1 continuous). */
+function smoothParam(param: AudioParam, value: number, now: number, tau: number): void {
+  if (!Number.isFinite(value)) return;
+  param.setTargetAtTime(value, now, Math.max(0.008, tau));
+}
+
+/**
+ * Safely anchor an AudioParam at its live value before starting a new envelope,
+ * avoiding the WebKit/Chromium cancelScheduledValues snap-to-anchor click bug.
+ */
+function holdAndRamp(param: AudioParam, value: number, now: number, tau: number): void {
+  if (!Number.isFinite(value)) return;
+  const withHold = param as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+  if (typeof withHold.cancelAndHoldAtTime === "function") {
+    try {
+      withHold.cancelAndHoldAtTime(now);
+    } catch {
+      const cur = param.value;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(cur, now);
+    }
+  } else {
+    const cur = param.value;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(cur, now);
+  }
+  param.setTargetAtTime(value, now, Math.max(0.008, tau));
+}
+
+/**
+ * Automatic per-voice headroom scaling as polyphony increases: keeps 1 voice
+ * full-loudness on compact phone speakers while preventing 7–9 voice ensembles
+ * from overdriving the dynamics bus or causing bass-cycle limiter grit.
+ */
+export function polyphonyHeadroom(activeVoices: number): number {
+  const n = Math.max(1, Number.isFinite(activeVoices) ? activeVoices : 1);
+  return 1 / Math.pow(n, 0.32);
+}
+
+export type BinauralMix = {
+  delayL: number;
+  delayR: number;
+  gainL: number;
+  gainR: number;
+  shadowL: number;
+  shadowR: number;
+  wetSend: number;
+  brightnessScale: number;
+};
+
+/**
+ * Continuous click-free binaural spatial mix (ITD interaural delay + ILD level +
+ * per-ear head-shadow lowpass + front/back pinna cue + glass-hall wet send).
+ * Avoids browser PannerNode("HRTF") mode-switch pops, 96 kHz +6 dB resampler bugs,
+ * and heavy per-voice FFT overhead while delivering crisp 3D headphone localization.
+ */
+export function binauralMixForVoice(
+  world: Vec3Point,
+  listener: Vec3Point,
+  mode: SpatialMode,
+  bright = 10000,
+): BinauralMix {
+  const safeBright = Math.max(600, Number.isFinite(bright) ? bright : 10000);
+  if (mode === "off") {
+    return {
+      delayL: 0.0012,
+      delayR: 0.0012,
+      gainL: 0.7071,
+      gainR: 0.7071,
+      shadowL: safeBright,
+      shadowR: safeBright,
+      wetSend: 0,
+      brightnessScale: 1,
+    };
+  }
+  const mapped = mapSpatialVoice(world, listener, mode);
+  const rx = mapped.pos.x - listener.x;
+  const ry = mapped.pos.y - listener.y;
+  const rz = mapped.pos.z - listener.z;
+  const r = Math.max(1.4, Math.hypot(rx, ry, rz));
+  const az = clamp(rx / r, -1, 1);
+  const elev = clamp(ry / r, -1, 1);
+  const behind = mode === "inside" ? clamp(rz / r, 0, 1) : 0;
+
+  const baseDelay = 0.0012;
+  const maxItd = mode === "inside" ? 0.00064 : 0.00048;
+  const delayL = baseDelay + Math.max(0, az) * maxItd;
+  const delayR = baseDelay + Math.max(0, -az) * maxItd;
+
+  const refDist = mode === "inside" ? 2.8 : 3.2;
+  const rolloff = mode === "inside" ? 0.42 : 0.52;
+  const atten = refDist / (refDist + rolloff * Math.max(0, mapped.dist - refDist));
+
+  const panAngle = ((az + 1) * Math.PI) / 4;
+  const farIld = mode === "inside" ? 0.24 : 0.16;
+  const gainL = Math.cos(panAngle) * atten * (1 - farIld * Math.max(0, az));
+  const gainR = Math.sin(panAngle) * atten * (1 - farIld * Math.max(0, -az));
+
+  const baseCut = Math.max(520, safeBright * mapped.brightnessScale * (1 + elev * 0.08));
+  const headShadow = mode === "inside" ? 0.6 : 0.44;
+  const rearDamp = 1 - behind * 0.26;
+  const shadowL = Math.max(520, baseCut * (1 - headShadow * Math.max(0, az)) * rearDamp);
+  const shadowR = Math.max(520, baseCut * (1 - headShadow * Math.max(0, -az)) * rearDamp);
+
+  return {
+    delayL,
+    delayR,
+    gainL,
+    gainR,
+    shadowL,
+    shadowR,
+    wetSend: mapped.wetSend,
+    brightnessScale: mapped.brightnessScale,
+  };
 }
 
 export type AudioStaging = {
@@ -406,12 +539,13 @@ function createGlassHallImpulse(ctx: BaseAudioContext, seconds = 1.85): AudioBuf
 }
 
 /**
- * Spatial voices at the highest rate the browser will grant.
- * 96 kHz is requested first on desktop viewports so the partials stay above
- * the musical band; 48 kHz is the fallback. Each voice feeds a 3D PannerNode
- * (binaural HRTF on desktop) plus a depth-coupled glass-hall stereo reverb send
- * ahead of a glue compressor, limiter, and DAC ceiling trim. A paired phone
- * controller is silenced so the desktop stage remains the sound.
+ * Spatial voices running at the device's native hardware sample rate with a
+ * playback-buffered AudioContext to prevent real-time buffer underruns under
+ * WebGL/Rapier load. Each voice feeds a continuous, click-free binaural chain
+ * (per-ear ITD delay, head-shadow lowpass, ILD equal-power panning) plus a
+ * depth-coupled glass-hall stereo reverb send ahead of a gentle glue compressor,
+ * transparent limiter, and DAC ceiling trim. A paired phone controller is
+ * silenced so the desktop stage remains the sound.
  */
 export class SpatialEngine {
   ctx: AudioContext | null = null;
@@ -435,6 +569,7 @@ export class SpatialEngine {
   private cameraDist = 12;
   private fitDist = 12;
   private listenerPos: Vec3Point = { x: 0, y: 0.38, z: 3.2 };
+  private lastWorlds: Vec3Point[] = [];
   private silenced = false;
   private muted = false;
 
@@ -449,22 +584,28 @@ export class SpatialEngine {
   setSpatialMode(mode: SpatialMode): void {
     if (!isSpatialMode(mode)) return;
     this.spatialMode = mode;
+    this.updateListener(true);
     if (this.ctx) {
       const now = this.ctx.currentTime;
       const staging = audioStagingFor(this.mobile, mode);
       if (this.reverbReturn) {
-        this.reverbReturn.gain.setTargetAtTime(staging.reverbReturn, now, 0.06);
+        smoothParam(this.reverbReturn.gain, staging.reverbReturn, now, 0.06);
       }
       if (this.dcFilter) {
-        this.dcFilter.frequency.setTargetAtTime(staging.highpassHz, now, 0.06);
+        smoothParam(this.dcFilter.frequency, staging.highpassHz, now, 0.06);
       }
       if (this.presenceFilter) {
-        this.presenceFilter.gain.setTargetAtTime(staging.presenceDb, now, 0.06);
+        smoothParam(this.presenceFilter.gain, staging.presenceDb, now, 0.06);
       }
       this.rampMaster(0.08);
+      const bright = this.brightness();
+      for (let i = 0; i < this.voices.length; i++) {
+        const voice = this.voices[i];
+        if (!voice) continue;
+        const pos = this.lastWorlds[i] ?? { x: 0, y: 0, z: 0 };
+        this.applyVoiceSpatial(voice, pos, bright, now, voice.instrument, 0.065);
+      }
     }
-    this.applyPanningModels();
-    this.updateListener(true);
   }
 
   setListenerDistance(cameraDist: number, fitDist = this.fitDist): void {
@@ -473,55 +614,57 @@ export class SpatialEngine {
     this.updateListener(false);
   }
 
-  private panningModelForActiveMode(): PanningModelType {
-    return audioStagingFor(this.mobile, this.spatialMode).panningModel;
-  }
-
-  private applyPanningModels(): void {
-    const model = this.panningModelForActiveMode();
-    const { refDistance, rolloffFactor } = listenerForZoom(this.cameraDist, this.fitDist, this.spatialMode);
-    for (const voice of this.voices) {
-      if (voice.panner.panningModel !== model) {
-        try {
-          voice.panner.panningModel = model;
-        } catch {
-          /* keep existing model if browser rejects live switch */
-        }
-      }
-      voice.panner.refDistance = refDistance;
-      voice.panner.rolloffFactor = rolloffFactor;
-      if (this.spatialMode === "off" && this.ctx) {
-        voice.wetSend.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
-      }
-    }
-  }
-
   private updateListener(immediate: boolean): void {
-    const ctx = this.ctx;
-    if (!ctx) return;
     const target = listenerForZoom(this.cameraDist, this.fitDist, this.spatialMode);
-    const pull = immediate ? 1 : 0.25;
+    const pull = immediate ? 1 : 0.22;
     this.listenerPos.x += (target.pos.x - this.listenerPos.x) * pull;
     this.listenerPos.y += (target.pos.y - this.listenerPos.y) * pull;
     this.listenerPos.z += (target.pos.z - this.listenerPos.z) * pull;
-    const listener = ctx.listener;
-    if (listener.positionX) {
-      listener.positionX.value = this.listenerPos.x;
-      listener.positionY.value = this.listenerPos.y;
-      listener.positionZ.value = this.listenerPos.z;
-      listener.forwardX.value = target.forward.x;
-      listener.forwardY.value = target.forward.y;
-      listener.forwardZ.value = target.forward.z;
-      listener.upX.value = 0;
-      listener.upY.value = 1;
-      listener.upZ.value = 0;
-    } else if (typeof listener.setPosition === "function") {
-      listener.setPosition(this.listenerPos.x, this.listenerPos.y, this.listenerPos.z);
-      listener.setOrientation(target.forward.x, target.forward.y, target.forward.z, 0, 1, 0);
+  }
+
+  private applyVoiceSpatial(
+    voice: Voice,
+    pos: Vec3Point,
+    bright: number,
+    now: number,
+    instrument: InstrumentId = voice.instrument,
+    tau = 0.048,
+  ): void {
+    const profile = VOICE_PROFILES[instrument] ?? VOICE_PROFILES.glass;
+    const scaledBright = bright * (profile.cutoffScale ?? 1);
+    const mix = binauralMixForVoice(pos, this.listenerPos, this.spatialMode, scaledBright);
+    if (Math.abs(mix.delayL - voice.lastDelayL) > 1e-6) {
+      voice.lastDelayL = mix.delayL;
+      smoothParam(voice.delayL.delayTime, mix.delayL, now, Math.max(0.055, tau));
     }
-    for (const voice of this.voices) {
-      voice.panner.refDistance = target.refDistance;
-      voice.panner.rolloffFactor = target.rolloffFactor;
+    if (Math.abs(mix.delayR - voice.lastDelayR) > 1e-6) {
+      voice.lastDelayR = mix.delayR;
+      smoothParam(voice.delayR.delayTime, mix.delayR, now, Math.max(0.055, tau));
+    }
+    if (Math.abs(mix.gainL - voice.lastGainL) > 0.0015) {
+      voice.lastGainL = mix.gainL;
+      smoothParam(voice.panL.gain, mix.gainL, now, tau);
+    }
+    if (Math.abs(mix.gainR - voice.lastGainR) > 0.0015) {
+      voice.lastGainR = mix.gainR;
+      smoothParam(voice.panR.gain, mix.gainR, now, tau);
+    }
+    if (Math.abs(mix.shadowL - voice.lastShadowL) > 8) {
+      voice.lastShadowL = mix.shadowL;
+      smoothParam(voice.shadowL.frequency, mix.shadowL, now, tau);
+    }
+    if (Math.abs(mix.shadowR - voice.lastShadowR) > 8) {
+      voice.lastShadowR = mix.shadowR;
+      smoothParam(voice.shadowR.frequency, mix.shadowR, now, tau);
+    }
+    if (Math.abs(mix.wetSend - voice.lastWet) > 0.002) {
+      voice.lastWet = mix.wetSend;
+      smoothParam(voice.wetSend.gain, mix.wetSend, now, tau);
+    }
+    const open = Math.max(420, scaledBright * mix.brightnessScale);
+    if (Math.abs(open - voice.lastCut) > 8) {
+      voice.lastCut = open;
+      smoothParam(voice.filter.frequency, open, now, tau);
     }
   }
 
@@ -531,7 +674,7 @@ export class SpatialEngine {
     if (!this.ctx) {
       this.mobile = detectCompactSpeaker();
       const staging = audioStagingFor(this.mobile, this.spatialMode);
-      const ctx = this.openContext(this.mobile);
+      const ctx = this.openContext();
       if (!ctx) return;
       this.ctx = ctx;
       this.sampleRate = ctx.sampleRate;
@@ -542,14 +685,14 @@ export class SpatialEngine {
       const reverbIn = ctx.createGain();
       const reverbReturn = ctx.createGain();
       reverbReturn.gain.value = staging.reverbReturn;
-      const impulse = typeof ctx.createConvolver === "function" ? createGlassHallImpulse(ctx) : null;
+      const impulse = typeof ctx.createConvolver === "function" ? createGlassHallImpulse(ctx, 1.55) : null;
       if (impulse) {
         const convolver = ctx.createConvolver();
         convolver.normalize = false;
         convolver.buffer = impulse;
         const reverbTone = ctx.createBiquadFilter();
         reverbTone.type = "lowpass";
-        reverbTone.frequency.value = 5800;
+        reverbTone.frequency.value = 5400;
         reverbTone.Q.value = 0.5;
         reverbIn.connect(convolver);
         convolver.connect(reverbTone);
@@ -570,18 +713,21 @@ export class SpatialEngine {
       presence.gain.value = staging.presenceDb;
       this.dcFilter = dc;
       this.presenceFilter = presence;
+
       const glue = ctx.createDynamicsCompressor();
-      glue.threshold.value = -14;
-      glue.knee.value = 12;
-      glue.ratio.value = 3;
-      glue.attack.value = 0.015;
-      glue.release.value = 0.22;
+      glue.threshold.value = -16;
+      glue.knee.value = 16;
+      glue.ratio.value = 2.5;
+      glue.attack.value = 0.028;
+      glue.release.value = 0.28;
+
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -5;
-      limiter.knee.value = 4;
-      limiter.ratio.value = 20;
-      limiter.attack.value = 0.002;
-      limiter.release.value = 0.14;
+      limiter.threshold.value = -3;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.008;
+      limiter.release.value = 0.22;
+
       const ceiling = ctx.createGain();
       ceiling.gain.value = staging.ceilingGain;
       const sceneGain = ctx.createGain();
@@ -600,7 +746,7 @@ export class SpatialEngine {
         this.pendingFadeInSec = null;
         const now = ctx.currentTime;
         sceneGain.gain.setValueAtTime(0.0001, now);
-        sceneGain.gain.setTargetAtTime(1, now + 0.035, Math.max(0.08, inSec / 3));
+        sceneGain.gain.setTargetAtTime(1, now + 0.04, Math.max(0.09, inSec / 3));
       }
 
       this.updateListener(true);
@@ -622,62 +768,125 @@ export class SpatialEngine {
 
   private rampMaster(seconds: number): void {
     if (!this.ctx || !this.master) return;
-    const now = this.ctx.currentTime;
-    this.master.gain.cancelScheduledValues(now);
-    this.master.gain.setValueAtTime(this.master.gain.value, now);
-    this.master.gain.setTargetAtTime(this.masterLevel(), now, seconds);
+    holdAndRamp(this.master.gain, this.masterLevel(), this.ctx.currentTime, seconds);
   }
 
-  private openContext(mobile: boolean): AudioContext | null {
+  private openContext(): AudioContext | null {
     const webkit = (window as unknown as { webkitAudioContext?: typeof AudioContext })
       .webkitAudioContext;
     const Ctor = window.AudioContext ?? webkit;
     if (!Ctor) return null;
-    const rates = mobile ? [48000] : [96000, 48000];
-    for (const rate of rates) {
+    const configs: AudioContextOptions[] = [
+      { latencyHint: "playback" },
+      { sampleRate: 48000, latencyHint: "playback" },
+      {},
+    ];
+    for (const opts of configs) {
       try {
-        return new Ctor({ sampleRate: rate, latencyHint: "interactive" });
+        return new Ctor(opts);
       } catch {
-        /* this rate was refused */
+        /* fall back to next browser-supported AudioContext config */
       }
     }
-    try {
-      return new Ctor({ latencyHint: "interactive" });
-    } catch {
-      return null;
-    }
+    return null;
   }
 
   private makeVoice(ctx: AudioContext, master: GainNode): Voice {
     const gain = ctx.createGain();
     gain.gain.value = 0;
+    const bright = this.brightness();
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
-    filter.frequency.value = this.brightness();
+    filter.frequency.value = bright;
     filter.Q.value = 0.55;
-    const { refDistance, rolloffFactor } = listenerForZoom(this.cameraDist, this.fitDist, this.spatialMode);
-    const panner = ctx.createPanner();
-    panner.panningModel = this.panningModelForActiveMode();
-    panner.distanceModel = "inverse";
-    panner.refDistance = refDistance;
-    panner.maxDistance = 48;
-    panner.rolloffFactor = rolloffFactor;
-    const initial = mapSpatialVoice({ x: 0, y: 0, z: 0 }, this.listenerPos, this.spatialMode);
-    if (panner.positionX) {
-      panner.positionX.value = initial.pos.x;
-      panner.positionY.value = initial.pos.y;
-      panner.positionZ.value = initial.pos.z;
-    }
+
+    const initial = binauralMixForVoice({ x: 0, y: 0, z: 0 }, this.listenerPos, this.spatialMode, bright);
+    const delayL = ctx.createDelay(0.02);
+    const delayR = ctx.createDelay(0.02);
+    delayL.delayTime.value = initial.delayL;
+    delayR.delayTime.value = initial.delayR;
+
+    const shadowL = ctx.createBiquadFilter();
+    const shadowR = ctx.createBiquadFilter();
+    shadowL.type = "lowpass";
+    shadowR.type = "lowpass";
+    shadowL.frequency.value = initial.shadowL;
+    shadowR.frequency.value = initial.shadowR;
+    shadowL.Q.value = 0.5;
+    shadowR.Q.value = 0.5;
+
+    const panL = ctx.createGain();
+    const panR = ctx.createGain();
+    panL.gain.value = initial.gainL;
+    panR.gain.value = initial.gainR;
+
+    const merger = ctx.createChannelMerger(2);
     const wetSend = ctx.createGain();
     wetSend.gain.value = initial.wetSend;
+
     gain.connect(filter);
-    filter.connect(panner);
-    panner.connect(master);
+    filter.connect(delayL);
+    delayL.connect(shadowL);
+    shadowL.connect(panL);
+    panL.connect(merger, 0, 0);
+
+    filter.connect(delayR);
+    delayR.connect(shadowR);
+    shadowR.connect(panR);
+    panR.connect(merger, 0, 1);
+
+    merger.connect(master);
     if (this.reverbIn) {
       filter.connect(wetSend);
       wetSend.connect(this.reverbIn);
     }
-    return { gain, panner, wetSend, filter, layer: null, chord: "", level: -1, instrument: "glass", holdKey: "", holdAt: 0 };
+    return {
+      gain,
+      filter,
+      delayL,
+      delayR,
+      shadowL,
+      shadowR,
+      panL,
+      panR,
+      merger,
+      wetSend,
+      layer: null,
+      chord: "",
+      level: -1,
+      instrument: "glass",
+      holdKey: "",
+      holdAt: 0,
+      lastDelayL: initial.delayL,
+      lastDelayR: initial.delayR,
+      lastGainL: initial.gainL,
+      lastGainR: initial.gainR,
+      lastShadowL: initial.shadowL,
+      lastShadowR: initial.shadowR,
+      lastWet: initial.wetSend,
+      lastCut: bright,
+      lastQ: 0.55,
+    };
+  }
+
+  private disposeVoice(voice: Voice, when: number): void {
+    this.stopOscs(voice, when);
+    window.setTimeout(() => {
+      try {
+        voice.gain.disconnect();
+        voice.filter.disconnect();
+        voice.delayL.disconnect();
+        voice.delayR.disconnect();
+        voice.shadowL.disconnect();
+        voice.shadowR.disconnect();
+        voice.panL.disconnect();
+        voice.panR.disconnect();
+        voice.merger.disconnect();
+        voice.wetSend.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+    }, 680);
   }
 
   private ensureVoices(count: number): void {
@@ -687,7 +896,7 @@ export class SpatialEngine {
     while (this.voices.length < count) this.voices.push(this.makeVoice(ctx, master));
     while (this.voices.length > count) {
       const voice = this.voices.pop();
-      if (voice) this.stopOscs(voice, ctx.currentTime);
+      if (voice) this.disposeVoice(voice, ctx.currentTime);
     }
   }
 
@@ -735,14 +944,12 @@ export class SpatialEngine {
     if (!layer) return;
     const ctx = this.ctx;
     if (ctx) {
-      layer.bus.gain.cancelScheduledValues(when);
-      layer.bus.gain.setValueAtTime(layer.bus.gain.value, when);
-      layer.bus.gain.setTargetAtTime(0, when, 0.09);
+      holdAndRamp(layer.bus.gain, 0, when, 0.055);
     }
     for (const group of layer.groups) {
       for (const osc of group) {
         try {
-          osc.stop(when + 0.45);
+          osc.stop(when + 0.55);
         } catch {
           /* already stopped */
         }
@@ -757,11 +964,12 @@ export class SpatialEngine {
     }
     window.setTimeout(() => {
       try {
+        for (const slot of layer.slotGains) slot.disconnect();
         layer.bus.disconnect();
       } catch {
         /* already gone */
       }
-    }, 560);
+    }, 660);
   }
 
   private stopOscs(voice: Voice, when: number): void {
@@ -771,7 +979,7 @@ export class SpatialEngine {
     voice.holdKey = "";
   }
 
-  private buildLayer(midis: number[], instrument: InstrumentId): Layer | null {
+  private buildLayer(midis: number[], instrument: InstrumentId, reserveChordSlots = false): Layer | null {
     const ctx = this.ctx;
     const wave = this.waveFor(instrument);
     if (!ctx || !wave || midis.length === 0) return null;
@@ -781,45 +989,59 @@ export class SpatialEngine {
     const bus = ctx.createGain();
     bus.gain.value = 0;
     const staging = audioStagingFor(this.mobile, this.spatialMode);
-    const share = 1 / Math.sqrt(midis.length * detunes.length);
+    const baseShareGain = (profile.gain * staging.layerDrive) / Math.sqrt(detunes.length);
+    const activeShare = baseShareGain / Math.sqrt(midis.length);
+    const slotCount = reserveChordSlots && midis.length > 1 ? Math.max(3, midis.length) : midis.length;
+    const slotGains: GainNode[] = [];
     const groups: OscillatorNode[][] = [];
     const now = ctx.currentTime;
-    for (const midi of midis) {
+    const fallbackMidi = midis[0] ?? 62;
+    for (let s = 0; s < slotCount; s++) {
+      const active = s < midis.length;
+      const midi = midis[s] ?? fallbackMidi;
       const hz = Math.max(20, midiToHz(midi) * octave);
+      const slotGain = ctx.createGain();
+      slotGain.gain.setValueAtTime(active ? activeShare : 0, now);
+      slotGain.connect(bus);
+      slotGains.push(slotGain);
       const group: OscillatorNode[] = [];
       for (const cents of detunes) {
         const osc = ctx.createOscillator();
-        const partial = ctx.createGain();
         osc.setPeriodicWave(wave);
         osc.frequency.setValueAtTime(hz, now);
         if (cents !== 0) osc.detune.setValueAtTime(cents, now);
-        partial.gain.setValueAtTime(profile.gain * staging.layerDrive * share, now);
-        osc.connect(partial);
-        partial.connect(bus);
+        osc.connect(slotGain);
         osc.start(now);
         group.push(osc);
       }
       groups.push(group);
     }
-    return { bus, groups, octave };
+    return { bus, slotGains, groups, octave, baseShareGain };
   }
 
-  /** Slide an existing tone to the new pitch. Rebuilding oscillators is what clicks. */
+  /**
+   * Slide an existing tone to the new pitch using C1-continuous setTargetAtTime.
+   * Handles chord-size changes (e.g. 3 <-> 2 across triangle seams) by smoothly
+   * fading extra slots in/out so oscillators are never rebuilt mid-roll.
+   */
   private retune(voice: Voice, midis: number[], instrument: InstrumentId, now: number): boolean {
     const layer = voice.layer;
-    if (!layer || voice.instrument !== instrument || layer.groups.length !== midis.length) return false;
-    midis.forEach((midi, i) => {
+    if (!layer || voice.instrument !== instrument || midis.length > layer.groups.length) return false;
+    const activeShare = layer.baseShareGain / Math.sqrt(Math.max(1, midis.length));
+    for (let i = 0; i < layer.groups.length; i++) {
       const group = layer.groups[i];
-      if (!group) return;
-      const hz = Math.max(20, midiToHz(midi) * layer.octave);
-      for (const osc of group) {
-        const freq = osc.frequency;
-        const current = Math.max(20, freq.value || hz);
-        freq.cancelScheduledValues(now);
-        freq.setValueAtTime(current, now);
-        if (Math.abs(current - hz) > 0.5) freq.exponentialRampToValueAtTime(hz, now + 0.045);
+      const slotGain = layer.slotGains[i];
+      if (!group || !slotGain) continue;
+      if (i < midis.length) {
+        const hz = Math.max(20, midiToHz(midis[i]!) * layer.octave);
+        for (const osc of group) {
+          smoothParam(osc.frequency, hz, now, 0.022);
+        }
+        smoothParam(slotGain.gain, activeShare, now, 0.032);
+      } else {
+        smoothParam(slotGain.gain, 0, now, 0.032);
       }
-    });
+    }
     voice.chord = midis.join(",");
     voice.holdKey = voice.chord;
     voice.holdAt = now;
@@ -829,7 +1051,7 @@ export class SpatialEngine {
   /** Bring the new chord in under the old one, then let the old one fade. No hard mute. */
   private swapChord(voice: Voice, midis: number[], instrument: InstrumentId, now: number): void {
     const profile = VOICE_PROFILES[instrument] ?? VOICE_PROFILES.glass;
-    const next = this.buildLayer(midis, instrument);
+    const next = this.buildLayer(midis, instrument, true);
     const prev = voice.layer;
     if (next && voice.gain) {
       next.bus.connect(voice.gain);
@@ -857,6 +1079,14 @@ export class SpatialEngine {
     this.ensureVoices(Math.max(chords.length, 1));
     const now = this.ctx.currentTime;
     const bright = this.brightness();
+    const staging = audioStagingFor(this.mobile, this.spatialMode);
+    let activeVoices = 0;
+    for (let i = 0; i < this.voices.length; i++) {
+      const hasNote = (chords[i] ?? []).some((n) => n >= 0);
+      if (hasNote && (this.volumes[i] ?? 0.8) > 0.004) activeVoices += 1;
+    }
+    const headroom = polyphonyHeadroom(activeVoices);
+
     for (let i = 0; i < this.voices.length; i++) {
       const voice = this.voices[i];
       if (!voice) continue;
@@ -866,40 +1096,26 @@ export class SpatialEngine {
       const profile = VOICE_PROFILES[instrument] ?? VOICE_PROFILES.glass;
       const pos = positions[i];
       if (pos) {
-        const mapped = mapSpatialVoice(pos, this.listenerPos, this.spatialMode);
-        const pull = 0.35;
-        if (voice.panner.positionX) {
-          const px = voice.panner.positionX;
-          const py = voice.panner.positionY;
-          const pz = voice.panner.positionZ;
-          px.value += (mapped.pos.x - px.value) * pull;
-          py.value += (mapped.pos.y - py.value) * pull;
-          pz.value += (mapped.pos.z - pz.value) * pull;
-        } else if (typeof voice.panner.setPosition === "function") {
-          voice.panner.setPosition(mapped.pos.x, mapped.pos.y, mapped.pos.z);
-        }
-        voice.wetSend.gain.value += (mapped.wetSend - voice.wetSend.gain.value) * 0.25;
-        const scaledBright = bright * (profile.cutoffScale ?? 1);
-        const open = Math.max(420, scaledBright * mapped.brightnessScale);
-        const freq = voice.filter.frequency;
-        freq.value += (open - freq.value) * 0.25;
+        this.lastWorlds[i] = { x: pos.x, y: pos.y, z: pos.z };
+        this.applyVoiceSpatial(voice, pos, bright, now, instrument, 0.048);
       }
       const targetQ = profile.resonance ?? 0.55;
-      voice.filter.Q.value += (targetQ - voice.filter.Q.value) * 0.25;
+      if (Math.abs(targetQ - voice.lastQ) > 0.01) {
+        voice.lastQ = targetQ;
+        smoothParam(voice.filter.Q, targetQ, now, 0.05);
+      }
       const gain = voice.gain.gain;
       if (notes.length === 0) {
         voice.holdKey = "";
         if (voice.level !== 0) {
           voice.level = 0;
-          gain.cancelScheduledValues(now);
-          gain.setValueAtTime(gain.value, now);
-          gain.setTargetAtTime(0, now, 0.12);
+          holdAndRamp(gain, 0, now, 0.09);
         }
         if (voice.chord) this.stopOscs(voice, now);
         continue;
       }
       const level = this.volumes[i] ?? 0.8;
-      const target = audioStagingFor(this.mobile, this.spatialMode).voiceScale * level;
+      const target = staging.voiceScale * level * headroom;
       const changed = voice.chord !== key || voice.instrument !== instrument;
       if (changed) {
         if (voice.holdKey !== key || voice.instrument !== instrument) {
@@ -914,9 +1130,7 @@ export class SpatialEngine {
       }
       if (Math.abs(voice.level - target) > 0.004) {
         voice.level = target;
-        gain.cancelScheduledValues(now);
-        gain.setValueAtTime(gain.value, now);
-        gain.setTargetAtTime(target, now, voice.chord === key ? 0.06 : 0.09);
+        holdAndRamp(gain, target, now, voice.chord === key ? 0.06 : 0.09);
       }
     }
   }
@@ -934,7 +1148,7 @@ export class SpatialEngine {
       } catch {
         /* already gone */
       }
-    }, 600);
+    }, 680);
   }
 
   /** Play a short single-note chime so users can audition a voice before placing a shape. */
@@ -943,7 +1157,7 @@ export class SpatialEngine {
     const master = this.master;
     if (!ctx || !master || this.silenced || this.muted) return;
     this.stopPreview();
-    const layer = this.buildLayer([midi], instrument);
+    const layer = this.buildLayer([midi], instrument, false);
     if (!layer) return;
     const profile = VOICE_PROFILES[instrument] ?? VOICE_PROFILES.glass;
     const filter = ctx.createBiquadFilter();
@@ -980,8 +1194,8 @@ export class SpatialEngine {
     onSwap: () => void,
     opts: { outSec?: number; inSec?: number } = {},
   ): void {
-    const outSec = Math.max(0.04, opts.outSec ?? 0.18);
-    const inSec = Math.max(0.15, opts.inSec ?? 0.84);
+    const outSec = Math.max(0.06, opts.outSec ?? 0.22);
+    const inSec = Math.max(0.18, opts.inSec ?? 0.84);
     const seq = ++this.presetFadeSeq;
     if (this.presetFadeTimer !== null) {
       window.clearTimeout(this.presetFadeTimer);
@@ -1002,9 +1216,7 @@ export class SpatialEngine {
       const g = this.sceneGain;
       if (!c || !g) return;
       const t = c.currentTime;
-      g.gain.cancelScheduledValues(t);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.setTargetAtTime(1, t + 0.04, Math.max(0.08, inSec / 3));
+      holdAndRamp(g.gain, 1, t + 0.05, Math.max(0.09, inSec / 3));
     };
     const resetAndSwap = () => {
       if (seq !== this.presetFadeSeq) return;
@@ -1014,8 +1226,7 @@ export class SpatialEngine {
         this.stopOscs(voice, t);
         voice.level = 0;
         if (c) {
-          voice.gain.gain.cancelScheduledValues(t);
-          voice.gain.gain.setValueAtTime(0, t);
+          holdAndRamp(voice.gain.gain, 0, t, 0.015);
         }
       }
       onSwap();
@@ -1023,14 +1234,11 @@ export class SpatialEngine {
     };
     const now = ctx.currentTime;
     if (!hasSound || this.muted || this.silenced) {
-      scene.gain.cancelScheduledValues(now);
-      scene.gain.setValueAtTime(0.0001, now);
+      holdAndRamp(scene.gain, 0.0001, now, 0.015);
       resetAndSwap();
       return;
     }
-    scene.gain.cancelScheduledValues(now);
-    scene.gain.setValueAtTime(Math.max(0.0001, scene.gain.value), now);
-    scene.gain.setTargetAtTime(0.0001, now, outSec / 3);
+    holdAndRamp(scene.gain, 0.0001, now, outSec / 3.5);
     this.presetFadeTimer = window.setTimeout(() => {
       this.presetFadeTimer = null;
       resetAndSwap();
@@ -1046,10 +1254,11 @@ export class SpatialEngine {
     this.pendingFadeInSec = null;
     this.stopPreview();
     const now = this.ctx?.currentTime ?? 0;
-    for (const voice of this.voices) this.stopOscs(voice, now);
+    for (const voice of this.voices) this.disposeVoice(voice, now);
     void this.ctx?.close();
     this.ctx = null;
     this.voices = [];
+    this.lastWorlds = [];
     this.master = null;
     this.sceneGain = null;
     this.dcFilter = null;
