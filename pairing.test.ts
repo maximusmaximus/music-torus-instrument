@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   classifySignalingStatus,
+  describeTransport,
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
   resolveRtcUrl,
+  resolveWsUrl,
   selectDriverSeat,
   SEAT_STALE_MS,
   type RoomPeer,
@@ -18,12 +20,24 @@ describe("pairing helpers", () => {
     assert.equal(normalizePairCode("abcdef"), "ABCD");
   });
 
-  it("resolves the signaling URL with a safe same-origin fallback", () => {
+  it("resolves the signaling HTTP and WebSocket URLs with safe same-origin fallbacks", () => {
     assert.equal(resolveRtcUrl(undefined), "/api/rtc");
     assert.equal(resolveRtcUrl("  "), "/api/rtc");
     assert.equal(
       resolveRtcUrl("https://music-torus-rtc.example.workers.dev/api/rtc/"),
       "https://music-torus-rtc.example.workers.dev/api/rtc",
+    );
+    assert.equal(
+      resolveWsUrl("https://music-torus-rtc.example.workers.dev/api/rtc/"),
+      "wss://music-torus-rtc.example.workers.dev/api/ws",
+    );
+    assert.equal(
+      resolveWsUrl("http://localhost:5173/api/rtc"),
+      "ws://localhost:5173/api/ws",
+    );
+    assert.equal(
+      resolveWsUrl("/api/rtc", "https://maximusmaximus.github.io/music-torus-instrument/"),
+      "wss://maximusmaximus.github.io/api/ws",
     );
   });
 
@@ -49,29 +63,39 @@ describe("pairing helpers", () => {
     assert.equal(isAckMessage(null), false);
   });
 
-  it("filters peers by role and honors recent wire traffic when connectionState lags", () => {
+  it("filters peers by role, supports direct/ws/relay transports, and avoids false firewall blocks", () => {
     const peers: RoomPeer[] = [
       { id: "h1", name: "hand", connectionState: "connecting", via: null },
       { id: "s1", name: "stage", connectionState: "connecting", via: null },
     ];
-    const heard = new Map<string, number>([["s1", 9500]]);
+    const heard = new Map<string, number>([["s1", 6500]]);
     const handView = evaluateRoomPeers("hand", peers, heard, 10_000);
     assert.deepEqual(handView.liveIds, ["s1"]);
     assert.equal(handView.blocked, false);
+    assert.equal(describeTransport("hand", peers, heard, 10_000), "relay");
+
+    // Live WebSocket presence connects immediately even when WebRTC is unavailable or failed.
+    const wsPeers: RoomPeer[] = [{ id: "s1", name: "stage", connectionState: "failed", via: "ws", terminal: true }];
+    const wsView = evaluateRoomPeers("hand", wsPeers, new Map(), 10_000, { relayAvailable: true });
+    assert.deepEqual(wsView.liveIds, ["s1"]);
+    assert.equal(wsView.blocked, false);
+    assert.equal(describeTransport("hand", wsPeers, new Map(), 10_000), "relay");
+
+    // Verified direct DataChannel surfaces as direct.
+    const directPeers: RoomPeer[] = [{ id: "s1", name: "stage", connectionState: "connected", via: "direct" }];
+    assert.equal(describeTransport("hand", directPeers, new Map(), 10_000), "direct");
 
     // Another phone in the room without a host stage does not count as linked.
     const handOnly = evaluateRoomPeers("hand", [peers[0]!], new Map(), 10_000);
     assert.deepEqual(handOnly.liveIds, []);
     assert.equal(handOnly.hasTargetRoster, false);
 
-    // Failed/terminal peer surfaces as blocked.
-    const blocked = evaluateRoomPeers(
-      "hand",
-      [{ id: "s1", name: "stage", connectionState: "failed", terminal: true }],
-      new Map(),
-      10_000,
-    );
-    assert.equal(blocked.blocked, true);
+    // Failed/terminal peer surfaces as blocked only when signaling relay is unavailable.
+    const failedStage: RoomPeer[] = [{ id: "s1", name: "stage", connectionState: "failed", terminal: true }];
+    assert.equal(evaluateRoomPeers("hand", failedStage, new Map(), 10_000).blocked, true);
+    const relayPending = evaluateRoomPeers("hand", failedStage, new Map(), 10_000, { relayAvailable: true });
+    assert.equal(relayPending.blocked, false);
+    assert.equal(relayPending.pending, true);
 
     // Stage only promotes "hand" peers as drivers.
     const stageView = evaluateRoomPeers(

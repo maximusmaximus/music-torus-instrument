@@ -1,10 +1,12 @@
 export type PairRole = "solo" | "stage" | "hand" | "ear";
 
+export type PeerTransport = "direct" | "ws" | "relay" | null;
+
 export type RoomPeer = {
   id: string;
   name: string;
   connectionState: string;
-  via?: "relay" | null;
+  via?: PeerTransport;
   terminal?: boolean;
 };
 
@@ -18,11 +20,25 @@ export function resolveRtcUrl(configured?: string | null): string {
   return trimmed.replace(/\/+$/, "") || DEFAULT_RTC_URL;
 }
 
-/** How long recent wire traffic counts a peer as live when mobile Safari delays connectionState. */
-export const PEER_ACTIVITY_TTL_MS = 2600;
+/** Derive the companion WebSocket relay endpoint (/api/ws) from a signaling HTTP URL. */
+export function resolveWsUrl(configured?: string | null, baseHref?: string): string {
+  const rtc = resolveRtcUrl(configured);
+  const fallbackBase =
+    baseHref ?? (typeof window !== "undefined" && window.location?.href ? window.location.href : "https://localhost/");
+  const url = new URL(rtc, fallbackBase);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  const cleanPath = url.pathname.replace(/\/+$/, "");
+  url.pathname = cleanPath.endsWith("/api/rtc") ? `${cleanPath.slice(0, -"/api/rtc".length)}/api/ws` : `${cleanPath}/ws`;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
+/** How long recent wire traffic counts a peer as live across cellular jitter or lagging connectionState. */
+export const PEER_ACTIVITY_TTL_MS = 8000;
 
 /** How long a silent seated phone keeps control before a newly active controller takes over. */
-export const SEAT_STALE_MS = 2500;
+export const SEAT_STALE_MS = 4500;
 
 export function normalizePairCode(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4);
@@ -67,9 +83,16 @@ export function classifySignalingStatus(status: number | null): { ok: boolean; m
 }
 
 export function isPeerUp(peer: RoomPeer, lastHeardAt: number | undefined, now: number): boolean {
-  if (peer.connectionState === "connected" || peer.via === "relay") return true;
+  if (peer.via === "direct" || peer.via === "ws" || peer.via === "relay") return true;
+  if (peer.connectionState === "connected") return true;
   if (peer.connectionState === "closed") return false;
   return lastHeardAt !== undefined && now - lastHeardAt <= PEER_ACTIVITY_TTL_MS;
+}
+
+function relevantPeers(role: PairRole, peers: RoomPeer[]): RoomPeer[] {
+  return role === "stage"
+    ? peers.filter((peer) => peer.name === "hand")
+    : peers.filter((peer) => peer.name === "stage" || peer.name === "");
 }
 
 export function evaluateRoomPeers(
@@ -77,20 +100,18 @@ export function evaluateRoomPeers(
   peers: RoomPeer[],
   lastHeardByPeer: ReadonlyMap<string, number>,
   now: number,
+  options?: { relayAvailable?: boolean },
 ): { liveIds: string[]; pending: boolean; blocked: boolean; hasTargetRoster: boolean } {
-  const relevant =
-    role === "stage"
-      ? peers.filter((peer) => peer.name === "hand")
-      : peers.filter((peer) => peer.name === "stage" || peer.name === "");
+  const relevant = relevantPeers(role, peers);
   const live = relevant.filter((peer) => isPeerUp(peer, lastHeardByPeer.get(peer.id), now));
   const pending = relevant.some(
     (peer) =>
       !isPeerUp(peer, lastHeardByPeer.get(peer.id), now) &&
-      !peer.terminal &&
-      peer.connectionState !== "failed" &&
-      peer.connectionState !== "closed",
+      (options?.relayAvailable ||
+        (!peer.terminal && peer.connectionState !== "failed" && peer.connectionState !== "closed")),
   );
   const blocked =
+    !options?.relayAvailable &&
     live.length === 0 &&
     relevant.length > 0 &&
     relevant.every((peer) => peer.terminal || peer.connectionState === "failed");
@@ -102,9 +123,24 @@ export function evaluateRoomPeers(
   };
 }
 
+/** Summarize whether active peer traffic is using a verified direct link or cloud relay. */
+export function describeTransport(
+  role: PairRole,
+  peers: RoomPeer[],
+  lastHeardByPeer: ReadonlyMap<string, number>,
+  now: number,
+): "direct" | "relay" | null {
+  const live = relevantPeers(role, peers).filter((peer) => isPeerUp(peer, lastHeardByPeer.get(peer.id), now));
+  if (live.length === 0) return null;
+  const hasDirect = live.some(
+    (peer) => peer.via === "direct" || (peer.via == null && peer.connectionState === "connected"),
+  );
+  return hasDirect ? "direct" : "relay";
+}
+
 /**
  * Keep the current seated hand while it stays connected and responsive.
- * If the seated peer went silent (e.g. a phone reload leaving a 30s ghost slot)
+ * If the seated peer went silent (e.g. a phone reload leaving a ghost slot)
  * and another connected hand is actively sending, transfer the seat cleanly.
  */
 export function selectDriverSeat(
