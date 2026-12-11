@@ -192,20 +192,41 @@ export function isCompactSpeakerDevice(input: {
   return input.maxTouchPoints > 0 && short <= 500 && long <= 960;
 }
 
-/** Balanced gain and speaker EQ profile for phone loudspeakers vs. desktop viewports/headphones. */
-export function audioStagingFor(mobile: boolean): AudioStaging {
-  if (mobile) {
+/**
+ * Balanced gain and speaker EQ profile. Compact phones stay loud and dry with
+ * phone-speaker EQ in "off" mode, and switch to full-range binaural HRTF earbud
+ * tuning (28 Hz low-end, flat mids, full glass-hall return) in "wide" / "inside".
+ */
+export function audioStagingFor(
+  mobile: boolean,
+  spatialMode: SpatialMode = mobile ? "off" : "wide",
+): AudioStaging {
+  if (mobile && spatialMode === "off") {
     return {
       layerDrive: 3.4,
       voiceScale: 0.95,
       masterGain: 0.92,
       ceilingGain: 0.82,
-      reverbReturn: 0.24,
+      reverbReturn: 0,
       highpassHz: 95,
       presenceDb: 3.2,
       panningModel: "equalpower",
       refDistance: 3.2,
-      rolloffFactor: 0.35,
+      rolloffFactor: 0,
+    };
+  }
+  if (mobile) {
+    return {
+      layerDrive: 3.4,
+      voiceScale: 0.56,
+      masterGain: 0.78,
+      ceilingGain: 0.82,
+      reverbReturn: 0.42,
+      highpassHz: 28,
+      presenceDb: 0,
+      panningModel: "HRTF",
+      refDistance: 3.2,
+      rolloffFactor: 0.52,
     };
   }
   return {
@@ -213,10 +234,10 @@ export function audioStagingFor(mobile: boolean): AudioStaging {
     voiceScale: 0.46,
     masterGain: 0.72,
     ceilingGain: 0.82,
-    reverbReturn: 0.42,
+    reverbReturn: spatialMode === "off" ? 0 : 0.42,
     highpassHz: 28,
     presenceDb: 0,
-    panningModel: "HRTF",
+    panningModel: spatialMode === "off" ? "equalpower" : "HRTF",
     refDistance: 3.2,
     rolloffFactor: 0.52,
   };
@@ -397,6 +418,8 @@ export class SpatialEngine {
   sampleRate = 0;
   private voices: Voice[] = [];
   private master: GainNode | null = null;
+  private dcFilter: BiquadFilterNode | null = null;
+  private presenceFilter: BiquadFilterNode | null = null;
   private reverbIn: GainNode | null = null;
   private reverbReturn: GainNode | null = null;
   private previewState: { layer: Layer; filter: BiquadFilterNode; wet: GainNode | null; timer: number } | null = null;
@@ -422,9 +445,19 @@ export class SpatialEngine {
   setSpatialMode(mode: SpatialMode): void {
     if (!isSpatialMode(mode)) return;
     this.spatialMode = mode;
-    if (this.reverbReturn && this.ctx) {
-      const target = mode === "off" ? 0 : audioStagingFor(this.mobile).reverbReturn;
-      this.reverbReturn.gain.setTargetAtTime(target, this.ctx.currentTime, 0.06);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      const staging = audioStagingFor(this.mobile, mode);
+      if (this.reverbReturn) {
+        this.reverbReturn.gain.setTargetAtTime(staging.reverbReturn, now, 0.06);
+      }
+      if (this.dcFilter) {
+        this.dcFilter.frequency.setTargetAtTime(staging.highpassHz, now, 0.06);
+      }
+      if (this.presenceFilter) {
+        this.presenceFilter.gain.setTargetAtTime(staging.presenceDb, now, 0.06);
+      }
+      this.rampMaster(0.08);
     }
     this.applyPanningModels();
     this.updateListener(true);
@@ -437,9 +470,7 @@ export class SpatialEngine {
   }
 
   private panningModelForActiveMode(): PanningModelType {
-    if (this.spatialMode === "off") return "equalpower";
-    if (!this.mobile || this.spatialMode === "inside") return "HRTF";
-    return "equalpower";
+    return audioStagingFor(this.mobile, this.spatialMode).panningModel;
   }
 
   private applyPanningModels(): void {
@@ -495,7 +526,7 @@ export class SpatialEngine {
     configurePlaybackSession();
     if (!this.ctx) {
       this.mobile = detectCompactSpeaker();
-      const staging = audioStagingFor(this.mobile);
+      const staging = audioStagingFor(this.mobile, this.spatialMode);
       const ctx = this.openContext(this.mobile);
       if (!ctx) return;
       this.ctx = ctx;
@@ -506,7 +537,7 @@ export class SpatialEngine {
 
       const reverbIn = ctx.createGain();
       const reverbReturn = ctx.createGain();
-      reverbReturn.gain.value = this.spatialMode === "off" ? 0 : staging.reverbReturn;
+      reverbReturn.gain.value = staging.reverbReturn;
       const impulse = typeof ctx.createConvolver === "function" ? createGlassHallImpulse(ctx) : null;
       if (impulse) {
         const convolver = ctx.createConvolver();
@@ -528,6 +559,13 @@ export class SpatialEngine {
       dc.type = "highpass";
       dc.frequency.value = staging.highpassHz;
       dc.Q.value = 0.7;
+      const presence = ctx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 1750;
+      presence.Q.value = 0.85;
+      presence.gain.value = staging.presenceDb;
+      this.dcFilter = dc;
+      this.presenceFilter = presence;
       const glue = ctx.createDynamicsCompressor();
       glue.threshold.value = -14;
       glue.knee.value = 12;
@@ -543,17 +581,8 @@ export class SpatialEngine {
       const ceiling = ctx.createGain();
       ceiling.gain.value = staging.ceilingGain;
       master.connect(dc);
-      if (staging.presenceDb > 0) {
-        const presence = ctx.createBiquadFilter();
-        presence.type = "peaking";
-        presence.frequency.value = 1750;
-        presence.Q.value = 0.85;
-        presence.gain.value = staging.presenceDb;
-        dc.connect(presence);
-        presence.connect(glue);
-      } else {
-        dc.connect(glue);
-      }
+      dc.connect(presence);
+      presence.connect(glue);
       glue.connect(limiter);
       limiter.connect(ceiling);
       ceiling.connect(ctx.destination);
@@ -573,7 +602,7 @@ export class SpatialEngine {
   }
 
   private masterLevel(): number {
-    return this.silenced || this.muted ? 0 : audioStagingFor(this.mobile).masterGain;
+    return this.silenced || this.muted ? 0 : audioStagingFor(this.mobile, this.spatialMode).masterGain;
   }
 
   private rampMaster(seconds: number): void {
@@ -736,7 +765,7 @@ export class SpatialEngine {
     const detunes = profile.detuneCents ? [-profile.detuneCents, profile.detuneCents] : [0];
     const bus = ctx.createGain();
     bus.gain.value = 0;
-    const staging = audioStagingFor(this.mobile);
+    const staging = audioStagingFor(this.mobile, this.spatialMode);
     const share = 1 / Math.sqrt(midis.length * detunes.length);
     const groups: OscillatorNode[][] = [];
     const now = ctx.currentTime;
@@ -855,7 +884,7 @@ export class SpatialEngine {
         continue;
       }
       const level = this.volumes[i] ?? 0.8;
-      const target = audioStagingFor(this.mobile).voiceScale * level;
+      const target = audioStagingFor(this.mobile, this.spatialMode).voiceScale * level;
       const changed = voice.chord !== key || voice.instrument !== instrument;
       if (changed) {
         if (voice.holdKey !== key || voice.instrument !== instrument) {
@@ -915,7 +944,7 @@ export class SpatialEngine {
       filter.connect(wet);
       wet.connect(this.reverbIn);
     }
-    const staging = audioStagingFor(this.mobile);
+    const staging = audioStagingFor(this.mobile, this.spatialMode);
     const previewGain = staging.voiceScale * 0.8 * 0.95;
     const now = ctx.currentTime;
     layer.bus.gain.setValueAtTime(0, now);
@@ -932,6 +961,8 @@ export class SpatialEngine {
     this.ctx = null;
     this.voices = [];
     this.master = null;
+    this.dcFilter = null;
+    this.presenceFilter = null;
     this.reverbIn = null;
     this.reverbReturn = null;
     this.waves.clear();
