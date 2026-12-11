@@ -235,6 +235,31 @@
       inset 0 0 8px rgb(255 225 74 / 0.14);
   }
 
+  .spatial-pill.is-wide {
+    border-color: rgb(192 132 252 / 0.88);
+    background: color-mix(in oklab, #c084fc 18%, #05060a);
+    color: #e9d5ff;
+    box-shadow:
+      0 0 14px rgb(192 132 252 / 0.45),
+      inset 0 0 10px rgb(61 255 242 / 0.18);
+  }
+
+  .spatial-pill.is-inside {
+    border-color: #ff2bd6;
+    background: color-mix(in oklab, #ff2bd6 22%, #05060a);
+    color: #ffd6f7;
+    box-shadow:
+      0 0 16px rgb(255 43 214 / 0.6),
+      0 0 28px rgb(61 255 242 / 0.3),
+      inset 0 0 10px rgb(255 43 214 / 0.25);
+  }
+
+  .spatial-pill.is-off {
+    border-color: rgb(158 196 212 / 0.52);
+    color: #b5d5e3;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.36);
+  }
+
   .linked-toast {
     display: inline-flex;
     max-width: 100%;
