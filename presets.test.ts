@@ -2,13 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MINOR_R, MOTION_PATTERNS, pointToTorus, tubeDistance } from "./motion.ts";
 import {
+  buildCustomPreset,
+  deleteCustomPreset,
+  displayPlayCount,
   findPreset,
+  isBuiltinPresetId,
+  loadCustomPresets,
   loadPresetCounts,
+  parsePopularResponse,
   PRESET_TIERS,
   PRESETS,
   rankedPopularPresets,
   recordPresetPlay,
   resolvePresetProbes,
+  saveCustomPreset,
   uvForMusicalCell,
 } from "./presets.ts";
 import { gridFromDetail, START_D, triangleAt, trianglePitch } from "./theory.ts";
@@ -160,5 +167,62 @@ describe("presets catalog", () => {
     const updatedTop3 = rankedPopularPresets(reloaded, 3);
     assert.equal(updatedTop3[0]?.id, "crystal-drop");
     assert.equal(findPreset("grand-torus-symphony")?.number, 20);
+    assert.equal(isBuiltinPresetId("aurora-vortex"), true);
+    assert.equal(isBuiltinPresetId("custom-123"), false);
+
+    // Global community counts merge cleanly and ignore unknown/injected IDs
+    const parsed = parsePopularResponse({
+      counts: { "starlight-harp-cascade": 25, "evil-unknown": 999, "crystal-drop": -5 },
+      totalPlays: 25,
+    });
+    assert.ok(parsed);
+    assert.deepEqual(parsed.counts, { "starlight-harp-cascade": 25 });
+    const globalTop3 = rankedPopularPresets({}, 3, parsed.counts);
+    assert.equal(globalTop3[0]?.id, "starlight-harp-cascade");
+    assert.equal(displayPlayCount("starlight-harp-cascade", parsed.counts, {}), 25);
+  });
+
+  it("snapshots, persists, sanitizes, and deletes personal custom presets", () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+    };
+    const custom = buildCustomPreset({
+      name: "Midnight Glass",
+      description: "Pinned organ + gliding harp",
+      snapshot: {
+        detail: 16,
+        merge: 2,
+        spinLocked: true,
+        pattern: "figure8",
+        pose: { yaw: 0.4, pitch: 1.2, roll: 0.15, lift: 0, vy: 0.5, vp: 0.3 },
+        zoomRatio: 0.85,
+        spatial: "inside",
+        probes: [
+          { shape: "box", instrument: "organ", scale: 1.3, volume: 0.75, on: true, pinned: true, u: 0.5, v: 1.4 },
+          { shape: "sphere", instrument: "harp", scale: 0.7, volume: 0.85, on: true, pinned: false, u: 3.1, v: 1.6 },
+        ],
+      },
+    });
+    assert.equal(custom.custom, true);
+    assert.ok(custom.id.startsWith("custom-"));
+    assert.ok(custom.tags.includes("1 Pinned"));
+    assert.ok(custom.tags.includes("Figure-8"));
+    assert.ok(custom.tags.includes("3D Inside"));
+
+    const saved = saveCustomPreset(custom, [], fakeStorage);
+    assert.equal(saved.length, 1);
+    const loaded = loadCustomPresets(fakeStorage);
+    assert.equal(loaded.length, 1);
+    assert.equal(loaded[0]?.name, "Midnight Glass");
+    assert.equal(loaded[0]?.probes.length, 2);
+    assert.equal(loaded[0]?.probes[0]?.pinned, true);
+
+    const afterDelete = deleteCustomPreset(custom.id, loaded, fakeStorage);
+    assert.equal(afterDelete.length, 0);
+    assert.equal(loadCustomPresets(fakeStorage).length, 0);
   });
 });

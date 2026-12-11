@@ -59,6 +59,35 @@ const MAX_PEERS = 16;
 const MAX_SIGNALS = 256;
 const MAX_PAYLOAD_BYTES = 32_768;
 const MAX_BODY_BYTES = 48_000;
+const PRESET_STATS_ROOM = "__preset_stats__";
+
+const VALID_PRESET_IDS = new Set([
+  "crystal-drop",
+  "woodblock-pendulum",
+  "breath-of-fifths",
+  "velvet-organ-drone",
+  "subterranean-pulse",
+  "glass-rain-wheel",
+  "brass-reed-fanfare",
+  "moonlit-choir-halo",
+  "starlight-harp-cascade",
+  "kinetic-marimba-run",
+  "neon-synth-carousel",
+  "cathedral-of-triads",
+  "zero-g-kaleidoscope",
+  "chamber-ensemble",
+  "polyrhythm-clockwork",
+  "aurora-vortex",
+  "cybernetic-arpeggiator",
+  "deep-space-monolith",
+  "inside-the-glass-ring",
+  "grand-torus-symphony",
+]);
+
+export interface PresetStatsResult {
+  counts: Record<string, number>;
+  totalPlays: number;
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://maximusmaximus.github.io",
@@ -140,10 +169,54 @@ export class RtcRoom extends DurableObject<Env> {
   private readonly httpPeers = new Map<string, HttpPeerEntry>();
   private httpSignals: StoredSignal[] = [];
   private nextSeq = 0;
+  private presetTableReady = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  private ensurePresetTable(): void {
+    if (this.presetTableReady) return;
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS preset_plays (
+        id TEXT PRIMARY KEY,
+        plays INTEGER NOT NULL DEFAULT 0
+      )
+    `);
+    this.presetTableReady = true;
+  }
+
+  private readPresetStats(): PresetStatsResult {
+    this.ensurePresetTable();
+    const counts: Record<string, number> = {};
+    let totalPlays = 0;
+    const rows = this.ctx.storage.sql
+      .exec<{ id: string; plays: number }>("SELECT id, plays FROM preset_plays")
+      .toArray();
+    for (const row of rows) {
+      if (VALID_PRESET_IDS.has(row.id) && typeof row.plays === "number" && row.plays > 0) {
+        counts[row.id] = row.plays;
+        totalPlays += row.plays;
+      }
+    }
+    return { counts, totalPlays };
+  }
+
+  async getPresetStats(): Promise<PresetStatsResult> {
+    return this.readPresetStats();
+  }
+
+  async recordPresetPlay(id: string): Promise<PresetStatsResult> {
+    if (!VALID_PRESET_IDS.has(id)) {
+      return this.readPresetStats();
+    }
+    this.ensurePresetTable();
+    this.ctx.storage.sql.exec(
+      "INSERT INTO preset_plays (id, plays) VALUES (?, 1) ON CONFLICT(id) DO UPDATE SET plays = plays + 1",
+      id,
+    );
+    return this.readPresetStats();
   }
 
   private allocateSeq(now: number): number {
@@ -459,7 +532,51 @@ export default {
     }
 
     if (url.pathname === "/health") {
-      return json({ ok: true, service: "music-torus-rtc", transports: ["ws", "http"] }, 200, allowedOrigin);
+      return json(
+        { ok: true, service: "music-torus-rtc", transports: ["ws", "http"], features: ["presets-popular"] },
+        200,
+        allowedOrigin,
+      );
+    }
+
+    if (url.pathname === "/api/presets/popular") {
+      try {
+        const stub = env.RTC_ROOM.getByName(PRESET_STATS_ROOM);
+        if (request.method === "GET") {
+          const stats = await stub.getPresetStats();
+          return json(stats, 200, allowedOrigin);
+        }
+        if (request.method === "POST") {
+          const raw = await request.text();
+          if (raw.length > 512) {
+            return json({ error: "payload too large" }, 413, allowedOrigin);
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            return json({ error: "invalid JSON" }, 400, allowedOrigin);
+          }
+          const id =
+            parsed && typeof parsed === "object" && typeof (parsed as { id?: unknown }).id === "string"
+              ? (parsed as { id: string }).id.trim()
+              : "";
+          if (!VALID_PRESET_IDS.has(id)) {
+            return json({ error: "unknown preset" }, 400, allowedOrigin);
+          }
+          const stats = await stub.recordPresetPlay(id);
+          return json({ ok: true, ...stats }, 200, allowedOrigin);
+        }
+        return json({ error: "method not allowed" }, 405, allowedOrigin);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: "preset_stats_error",
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return json({ error: "preset stats unavailable" }, 500, allowedOrigin);
+      }
     }
 
     if (url.pathname === "/api/ws") {

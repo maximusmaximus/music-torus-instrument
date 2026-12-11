@@ -2096,3 +2096,214 @@
   background: rgb(192 132 252 / 0.08);
   padding: 0.65rem 0.85rem;
 }
+
+.popular-live-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid rgb(214 255 58 / 0.55);
+  background: rgb(214 255 58 / 0.14);
+  padding: 0.1rem 0.45rem;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: #d6ff3a;
+}
+
+.preset-tag.is-plays {
+  border-color: rgb(214 255 58 / 0.48);
+  background: rgb(214 255 58 / 0.12);
+  color: #d6ff3a;
+}
+
+.preset-num.is-mine {
+  border-color: rgb(214 255 58 / 0.55);
+  background: rgb(214 255 58 / 0.14);
+  color: #d6ff3a;
+  padding-inline: 0.35rem;
+  text-transform: uppercase;
+}
+
+.custom-presets-box {
+  border-radius: 1.15rem;
+  border: 1px solid rgb(61 255 242 / 0.32);
+  background: linear-gradient(155deg, rgb(61 255 242 / 0.07), rgb(5 6 10 / 0.78) 65%);
+  padding: 0.88rem;
+}
+
+.custom-presets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-bottom: 0.62rem;
+}
+
+.custom-presets-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--font-display);
+  font-size: 1rem;
+  font-weight: 700;
+  color: #3dfff2;
+  line-height: 1.15;
+}
+
+.custom-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.2rem;
+  border-radius: 999px;
+  background: rgb(61 255 242 / 0.18);
+  padding-inline: 0.35rem;
+  font-size: 0.64rem;
+  font-weight: 800;
+  color: #3dfff2;
+}
+
+.save-preset-btn {
+  flex: none;
+  display: inline-flex;
+  min-height: 2.15rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 1.5px solid rgb(61 255 242 / 0.75);
+  background: rgb(61 255 242 / 0.14);
+  padding: 0.25rem 0.78rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #3dfff2;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.save-preset-btn:hover:not(:disabled),
+.save-preset-btn.is-open {
+  background: #3dfff2;
+  color: #05060a;
+}
+
+.save-preset-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.save-preset-form {
+  margin-bottom: 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  border-radius: 0.92rem;
+  border: 1px solid rgb(61 255 242 / 0.38);
+  background: rgb(5 6 10 / 0.85);
+  padding: 0.72rem;
+}
+
+.save-preset-input {
+  width: 100%;
+  min-height: 2.4rem;
+  border-radius: 0.68rem;
+  border: 1px solid rgb(158 196 212 / 0.3);
+  background: rgb(12 16 24 / 0.92);
+  padding: 0.42rem 0.72rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #f4fdff;
+}
+
+.save-preset-input.is-sub {
+  min-height: 2.15rem;
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: #cbe3ee;
+}
+
+.save-preset-input::placeholder {
+  color: rgb(158 196 212 / 0.55);
+}
+
+.save-preset-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.7rem;
+  color: #9ec4d4;
+}
+
+.save-preset-submit {
+  flex: none;
+  min-height: 2.1rem;
+  border-radius: 999px;
+  background: #d6ff3a;
+  padding: 0.25rem 0.95rem;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #05060a;
+}
+
+.custom-presets-empty {
+  font-size: 0.74rem;
+  line-height: 1.38;
+  color: #9ec4d4;
+  opacity: 0.88;
+}
+
+.custom-preset-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.42rem;
+  border-radius: 1rem;
+  border: 1px solid rgb(61 255 242 / 0.28);
+  background: rgb(5 6 10 / 0.78);
+  overflow: hidden;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.custom-preset-row.is-active {
+  border-color: #3dfff2;
+  background: linear-gradient(135deg, rgb(61 255 242 / 0.16), rgb(214 255 58 / 0.08));
+  box-shadow: 0 0 16px rgb(61 255 242 / 0.24);
+}
+
+.custom-preset-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.26rem;
+  padding: 0.75rem 0.6rem 0.75rem 0.85rem;
+  text-align: left;
+  color: #f4fdff;
+}
+
+.custom-preset-del {
+  flex: none;
+  display: flex;
+  width: 2.65rem;
+  align-items: center;
+  justify-content: center;
+  border-left: 1px solid rgb(158 196 212 / 0.16);
+  background: rgb(255 43 214 / 0.06);
+  color: #ff2bd6;
+  transition: background-color 120ms ease;
+}
+
+.custom-preset-del:hover {
+  background: rgb(255 43 214 / 0.2);
+}
+
+.custom-preset-del .xero-emoji {
+  width: 1.05rem;
+  height: 1.05rem;
+}

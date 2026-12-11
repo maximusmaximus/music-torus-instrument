@@ -1,9 +1,19 @@
-import type { SpatialMode } from "./audio.ts";
-import { cavityAnchor, wrap, type MotionPattern, type Vec3 } from "./motion.ts";
+import { isSpatialMode, type SpatialMode } from "./audio.ts";
+import {
+  cavityAnchor,
+  isMotionPattern,
+  SPIN_CAP,
+  wrap,
+  wrapPi,
+  type MotionPattern,
+  type Vec3,
+} from "./motion.ts";
 import { clampDetail, clampMerge, gridFromDetail, TAU, type MergeCount } from "./theory.ts";
 import {
   clampScale,
   clampVolume,
+  isInstrument,
+  isShape,
   MAX_SHAPES,
   shapeRadius,
   type InstrumentId,
@@ -23,6 +33,8 @@ export const PRESET_TIER_LABELS: Record<PresetTier, string> = {
 };
 
 export const PRESET_POPULARITY_KEY = "torus-preset-plays-v1";
+export const CUSTOM_PRESETS_KEY = "torus-custom-presets-v1";
+export const MAX_CUSTOM_PRESETS = 24;
 
 export type MusicalCell = {
   /** Circle-of-fifths column 0..11 (0=D, 1=A, 2=E, 3=B, ..., 11=G). */
@@ -892,7 +904,282 @@ export const PRESETS: readonly TorusPreset[] = [
   },
 ];
 
+export const PRESET_IDS: ReadonlySet<string> = new Set(PRESETS.map((p) => p.id));
+
+export function isBuiltinPresetId(id: string): boolean {
+  return PRESET_IDS.has(id);
+}
+
 export type PresetPlayCounts = Record<string, number>;
+
+export type GlobalPopularStats = {
+  counts: PresetPlayCounts;
+  totalPlays: number;
+};
+
+export type CustomPreset = TorusPreset & {
+  custom: true;
+  createdAt: number;
+};
+
+export type LiveSetupSnapshot = {
+  detail: number;
+  merge: MergeCount;
+  spinLocked: boolean;
+  pattern: MotionPattern;
+  pose: {
+    yaw: number;
+    pitch: number;
+    roll: number;
+    lift: number;
+    vy: number;
+    vp: number;
+  };
+  zoomRatio: number;
+  spatial: SpatialMode;
+  probes: Array<{
+    shape: ShapeId;
+    instrument: InstrumentId;
+    scale: number;
+    volume: number;
+    on: boolean;
+    pinned: boolean;
+    u: number;
+    v: number;
+  }>;
+};
+
+const PATTERN_TAG_LABEL: Record<MotionPattern, string> = {
+  steady: "Locked Spin",
+  pendulum: "Pendulum",
+  waltz: "Waltz 3/4",
+  figure8: "Figure-8",
+  "pulse-spin": "Pulse-Spin",
+  vortex: "Vortex 3D",
+};
+
+function num(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function clampZoomRatio(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(1.8, Math.max(0.4, value));
+}
+
+function clampSpinRate(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(SPIN_CAP, Math.max(-SPIN_CAP, value));
+}
+
+/** Snapshot the player's current torus setup into a reusable personal preset. */
+export function buildCustomPreset(input: {
+  name: string;
+  description?: string;
+  snapshot: LiveSetupSnapshot;
+  createdAt?: number;
+  id?: string;
+}): CustomPreset {
+  const cleanName = input.name.trim().slice(0, 36) || "My Setup";
+  const detail = clampDetail(input.snapshot.detail);
+  const merge = clampMerge(input.snapshot.merge);
+  const probes: PresetProbe[] = input.snapshot.probes.slice(0, MAX_SHAPES).map((p) => ({
+    shape: isShape(p.shape) ? p.shape : "sphere",
+    instrument: isInstrument(p.instrument) ? p.instrument : "glass",
+    scale: clampScale(p.scale),
+    volume: clampVolume(p.volume),
+    on: p.on !== false,
+    pinned: p.pinned === true,
+    u: wrap(num(p.u, Math.PI / 2)),
+    v: wrap(num(p.v, Math.PI / 2)),
+  }));
+  const pinnedCount = probes.filter((p) => p.pinned).length;
+  const distinctVoices = [...new Set(probes.map((p) => p.instrument))];
+  const voiceSummary = distinctVoices
+    .slice(0, 3)
+    .map((v) => v[0]!.toUpperCase() + v.slice(1))
+    .join(", ");
+  const extraVoices = distinctVoices.length > 3 ? ` +${distinctVoices.length - 3}` : "";
+  const tagline = `${probes.length} ${probes.length === 1 ? "voice" : "voices"} (${voiceSummary}${extraVoices}) · △${detail}`;
+  const cleanDesc =
+    input.description?.trim().slice(0, 120) ||
+    `Saved personal setup with ${probes.length} ${probes.length === 1 ? "shape" : "shapes"}${pinnedCount > 0 ? ` (${pinnedCount} pinned)` : ""} on △${detail} glass.`;
+  const tags: string[] = [`${probes.length} ${probes.length === 1 ? "Voice" : "Voices"}`];
+  if (pinnedCount > 0) tags.push(`${pinnedCount} Pinned`);
+  tags.push(`△${detail}`);
+  if (merge === 2) tags.push("3rds");
+  else if (merge === 3) tags.push("Triads");
+  if (input.snapshot.spinLocked) {
+    const moving = Math.hypot(input.snapshot.pose.vy, input.snapshot.pose.vp) > 0.04;
+    if (input.snapshot.pattern !== "steady") tags.push(PATTERN_TAG_LABEL[input.snapshot.pattern]);
+    else if (moving) tags.push("Locked Spin");
+  }
+  if (input.snapshot.spatial === "inside") tags.push("3D Inside");
+
+  const createdAt = input.createdAt ?? Date.now();
+  const id =
+    input.id ??
+    `custom-${createdAt.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+  return {
+    id,
+    number: 0,
+    name: cleanName,
+    tagline,
+    description: cleanDesc,
+    tier: "foundations",
+    basePopularity: 0,
+    tags,
+    detail,
+    merge,
+    spinLocked: input.snapshot.spinLocked === true,
+    pattern: isMotionPattern(input.snapshot.pattern) ? input.snapshot.pattern : "steady",
+    pose: {
+      yaw: wrapPi(num(input.snapshot.pose.yaw, 0.3)),
+      pitch: wrapPi(num(input.snapshot.pose.pitch, Math.PI / 2)),
+      roll: wrapPi(num(input.snapshot.pose.roll, 0)),
+      lift: Math.min(2.2, Math.max(-2.2, num(input.snapshot.pose.lift, 0))),
+      vy: clampSpinRate(num(input.snapshot.pose.vy, 0)),
+      vp: clampSpinRate(num(input.snapshot.pose.vp, 0)),
+    },
+    zoomRatio: clampZoomRatio(input.snapshot.zoomRatio),
+    spatial: isSpatialMode(input.snapshot.spatial) ? input.snapshot.spatial : "wide",
+    probes,
+    custom: true,
+    createdAt,
+  };
+}
+
+function sanitizeCustomPreset(raw: unknown): CustomPreset | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || !r.id.startsWith("custom-")) return null;
+  if (typeof r.name !== "string" || !r.name.trim()) return null;
+  if (!Array.isArray(r.probes) || r.probes.length === 0) return null;
+  const probes: LiveSetupSnapshot["probes"] = [];
+  for (const item of r.probes.slice(0, MAX_SHAPES)) {
+    if (!item || typeof item !== "object") continue;
+    const p = item as Record<string, unknown>;
+    if (!isShape(p.shape) || !isInstrument(p.instrument)) continue;
+    probes.push({
+      shape: p.shape,
+      instrument: p.instrument,
+      scale: clampScale(num(p.scale, 1)),
+      volume: clampVolume(num(p.volume, 0.8)),
+      on: p.on !== false,
+      pinned: p.pinned === true,
+      u: wrap(num(p.u, Math.PI / 2)),
+      v: wrap(num(p.v, Math.PI / 2)),
+    });
+  }
+  if (probes.length === 0) return null;
+  const poseRaw = (r.pose && typeof r.pose === "object" ? r.pose : {}) as Record<string, unknown>;
+  return buildCustomPreset({
+    id: r.id,
+    name: r.name,
+    description: typeof r.description === "string" ? r.description : undefined,
+    createdAt: num(r.createdAt, Date.now()),
+    snapshot: {
+      detail: clampDetail(num(r.detail, 6)),
+      merge: clampMerge(num(r.merge, 1)),
+      spinLocked: r.spinLocked === true,
+      pattern: isMotionPattern(r.pattern) ? r.pattern : "steady",
+      pose: {
+        yaw: num(poseRaw.yaw, 0.3),
+        pitch: num(poseRaw.pitch, Math.PI / 2),
+        roll: num(poseRaw.roll, 0),
+        lift: num(poseRaw.lift, 0),
+        vy: num(poseRaw.vy, 0),
+        vp: num(poseRaw.vp, 0),
+      },
+      zoomRatio: num(r.zoomRatio, 1),
+      spatial: isSpatialMode(r.spatial) ? r.spatial : "wide",
+      probes,
+    },
+  });
+}
+
+export function loadCustomPresets(storage?: Pick<Storage, "getItem"> | null): CustomPreset[] {
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    const raw = store?.getItem(CUSTOM_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const out: CustomPreset[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      const clean = sanitizeCustomPreset(item);
+      if (clean && !seen.has(clean.id)) {
+        seen.add(clean.id);
+        out.push(clean);
+        if (out.length >= MAX_CUSTOM_PRESETS) break;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomPreset(
+  preset: CustomPreset,
+  existing: CustomPreset[],
+  storage?: Pick<Storage, "setItem"> | null,
+): CustomPreset[] {
+  const next = [preset, ...existing.filter((p) => p.id !== preset.id)].slice(0, MAX_CUSTOM_PRESETS);
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    store?.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    /* private mode */
+  }
+  return next;
+}
+
+export function deleteCustomPreset(
+  id: string,
+  existing: CustomPreset[],
+  storage?: Pick<Storage, "setItem"> | null,
+): CustomPreset[] {
+  const next = existing.filter((p) => p.id !== id);
+  try {
+    const store = storage ?? (typeof localStorage !== "undefined" ? localStorage : null);
+    store?.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    /* private mode */
+  }
+  return next;
+}
+
+export function parsePopularResponse(raw: unknown): GlobalPopularStats | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as { counts?: unknown; totalPlays?: unknown };
+  if (!obj.counts || typeof obj.counts !== "object") return null;
+  const counts: PresetPlayCounts = {};
+  let totalPlays = 0;
+  for (const [k, v] of Object.entries(obj.counts as Record<string, unknown>)) {
+    if (PRESET_IDS.has(k) && typeof v === "number" && Number.isFinite(v) && v > 0) {
+      const clean = Math.floor(v);
+      counts[k] = clean;
+      totalPlays += clean;
+    }
+  }
+  return {
+    counts,
+    totalPlays: typeof obj.totalPlays === "number" && Number.isFinite(obj.totalPlays)
+      ? Math.max(totalPlays, Math.floor(obj.totalPlays))
+      : totalPlays,
+  };
+}
+
+export function displayPlayCount(
+  id: string,
+  globalCounts: PresetPlayCounts = {},
+  localCounts: PresetPlayCounts = {},
+): number {
+  return Math.max(globalCounts[id] ?? 0, localCounts[id] ?? 0);
+}
 
 export function loadPresetCounts(storage?: Pick<Storage, "getItem"> | null): PresetPlayCounts {
   try {
@@ -929,11 +1216,20 @@ export function recordPresetPlay(
 }
 
 /**
- * Rank presets by popularity: curated flagship baseline plus local play history
- * (weighted so repeated favorites naturally rise into the top 3).
+ * Rank built-in presets by popularity: curated flagship baseline plus global
+ * community plays (from the Cloudflare Worker when synced) and local play history.
  */
-export function rankedPopularPresets(counts: PresetPlayCounts = {}, limit?: number): TorusPreset[] {
-  const score = (p: TorusPreset) => p.basePopularity + (counts[p.id] ?? 0) * 12;
+export function rankedPopularPresets(
+  localCounts: PresetPlayCounts = {},
+  limit?: number,
+  globalCounts: PresetPlayCounts = {},
+): TorusPreset[] {
+  const hasGlobal = Object.keys(globalCounts).length > 0;
+  const score = (p: TorusPreset) => {
+    const g = globalCounts[p.id] ?? 0;
+    const l = localCounts[p.id] ?? 0;
+    return hasGlobal ? p.basePopularity + g * 6 + l * 4 : p.basePopularity + l * 12;
+  };
   const sorted = [...PRESETS].sort((a, b) => {
     const diff = score(b) - score(a);
     if (diff !== 0) return diff;

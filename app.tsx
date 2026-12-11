@@ -34,14 +34,24 @@ import {
   type Vec3,
 } from "./motion";
 import {
+  buildCustomPreset,
+  deleteCustomPreset,
+  displayPlayCount,
   findPreset,
+  isBuiltinPresetId,
+  loadCustomPresets,
   loadPresetCounts,
+  MAX_CUSTOM_PRESETS,
+  parsePopularResponse,
   PRESET_TIER_LABELS,
   PRESET_TIERS,
   PRESETS,
   rankedPopularPresets,
   recordPresetPlay,
   resolvePresetProbes,
+  saveCustomPreset,
+  type CustomPreset,
+  type LiveSetupSnapshot,
   type PresetPlayCounts,
   type PresetTier,
   type TorusPreset,
@@ -52,6 +62,7 @@ import {
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
+  resolvePopularUrl,
   resolveRtcUrl,
   selectDriverSeat,
   type PairRole,
@@ -151,7 +162,8 @@ type TorusHandle = {
   setSpatialMode?: (mode: SpatialMode) => void;
   getSpatialMode?: () => SpatialMode;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
-  applyPreset?: (presetId: string) => void;
+  applyPreset?: (presetOrId: string | TorusPreset) => void;
+  snapshotSetup?: () => LiveSetupSnapshot | null;
   getPattern?: () => MotionPattern;
   getSceneGain?: () => number;
 };
@@ -585,6 +597,16 @@ export function InstrumentApp() {
   const [morePopular, setMorePopular] = useState(false);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [presetCounts, setPresetCounts] = useState<PresetPlayCounts>(() => loadPresetCounts());
+  const [globalPopular, setGlobalPopular] = useState<PresetPlayCounts>({});
+  const [globalTotalPlays, setGlobalTotalPlays] = useState(0);
+  const [globalSynced, setGlobalSynced] = useState(false);
+  const [customPresets, setCustomPresets] = useState<CustomPreset[]>(() => loadCustomPresets());
+  const customPresetsRef = useRef<CustomPreset[]>(customPresets);
+  customPresetsRef.current = customPresets;
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState("");
+  const [saveDesc, setSaveDesc] = useState("");
+  const lastPopularFetchRef = useRef(0);
   const [role, setRole] = useState<PairRole>("solo");
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState("");
@@ -778,6 +800,37 @@ export function InstrumentApp() {
     const id = window.setTimeout(() => setTiltNotice(""), 4200);
     return () => window.clearTimeout(id);
   }, [tiltNotice]);
+
+  const popularEndpoint = resolvePopularUrl(
+    (import.meta as ImportMeta & { env?: { VITE_RTC_URL?: string } }).env?.VITE_RTC_URL,
+  );
+
+  const refreshGlobalPopular = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastPopularFetchRef.current < 20_000) return;
+    lastPopularFetchRef.current = now;
+    void fetch(popularEndpoint, { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        const parsed = parsePopularResponse(data);
+        if (!parsed) return;
+        setGlobalPopular(parsed.counts);
+        setGlobalTotalPlays(parsed.totalPlays);
+        setGlobalSynced(true);
+      })
+      .catch(() => {
+        /* offline or host without preset stats endpoint — fall back to local counts */
+      });
+  };
+
+  useEffect(() => {
+    refreshGlobalPopular(true);
+  }, []);
+
+  useEffect(() => {
+    if (infoOpen) refreshGlobalPopular(false);
+    else setSaveOpen(false);
+  }, [infoOpen]);
 
   useEffect(() => {
     if (role !== "stage" || code.length < 4) {
@@ -2009,17 +2062,75 @@ export function InstrumentApp() {
       height: window.innerHeight,
     });
 
+    const snapshotSetup = (): LiveSetupSnapshot | null => {
+      const list = specsRef.current;
+      if (list.length === 0) return null;
+      const fit = view ? view.fitDistance(orbit) : 12;
+      const dist = view ? view.distance() : fit;
+      return {
+        detail: detailRef.current,
+        merge: mergeRef.current,
+        spinLocked: spinLockRef.current,
+        pattern: activePattern,
+        pose: {
+          yaw: spin.yaw,
+          pitch: spin.pitch,
+          roll: userRoll,
+          lift,
+          vy: activePattern !== "steady" ? patternBase.vy : spin.vy,
+          vp: activePattern !== "steady" ? patternBase.vp : spin.vp,
+        },
+        zoomRatio: fit > 0 ? dist / fit : 1,
+        spatial: spatialRef.current,
+        probes: list.map((spec, i) => ({
+          shape: spec.shape,
+          instrument: spec.instrument,
+          scale: spec.scale,
+          volume: spec.volume,
+          on: spec.on,
+          pinned: parked[i] !== null && parked[i] !== undefined,
+          u: bodies[i]?.u ?? Math.PI / 2,
+          v: bodies[i]?.v ?? Math.PI / 2,
+        })),
+      };
+    };
+
     const applyPreset = (presetOrId: string | TorusPreset) => {
-      const preset = typeof presetOrId === "string" ? findPreset(presetOrId) : presetOrId;
+      const preset =
+        typeof presetOrId === "string"
+          ? findPreset(presetOrId) ?? customPresetsRef.current.find((p) => p.id === presetOrId)
+          : presetOrId;
       if (!preset) return;
       unlock(false);
       setInfoOpen(false);
+      setSaveOpen(false);
       setVoiceMenu(null);
       setVolPop(null);
       setVoicePick(null);
       voicePickRef.current = null;
       setActivePresetId(preset.id);
-      setPresetCounts((prev) => recordPresetPlay(preset.id, prev));
+      if (isBuiltinPresetId(preset.id)) {
+        setPresetCounts((prev) => recordPresetPlay(preset.id, prev));
+        void fetch(popularEndpoint, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: preset.id }),
+          keepalive: true,
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (disposed) return;
+            const parsed = parsePopularResponse(data);
+            if (!parsed) return;
+            setGlobalPopular(parsed.counts);
+            setGlobalTotalPlays(parsed.totalPlays);
+            setGlobalSynced(true);
+            lastPopularFetchRef.current = Date.now();
+          })
+          .catch(() => {
+            /* ignore offline / blocked stats sync */
+          });
+      }
 
       const install = () => {
         if (disposed) return;
@@ -2221,7 +2332,8 @@ export function InstrumentApp() {
         if (dir !== 0) presetZoomRatio = null;
         holdZoomDir = dir;
       },
-      applyPreset: (presetId) => applyPreset(presetId),
+      applyPreset: (presetOrId) => applyPreset(presetOrId),
+      snapshotSetup,
       getPattern: () => activePattern,
       getSceneGain: () => audio.getSceneGain(),
     };
@@ -3469,15 +3581,43 @@ export function InstrumentApp() {
 
   const controlling = role === "hand" && driving && linked;
   const showHandCard = (role === "hand" || role === "ear") && !linked && (linkPhase === "connecting" || Boolean(linkError));
-  const popularRanked = rankedPopularPresets(presetCounts);
+  const popularRanked = rankedPopularPresets(presetCounts, undefined, globalPopular);
   const topPopular = popularRanked.slice(0, 3);
   const extraPopular = popularRanked.slice(3, 8);
   const visiblePresets = presetTier === "all" ? PRESETS : PRESETS.filter((p) => p.tier === presetTier);
+
+  const openSavePreset = () => {
+    if (specs.length === 0) return;
+    setSaveName(`My Setup #${customPresets.length + 1}`);
+    setSaveDesc("");
+    setSaveOpen(true);
+  };
+
+  const commitSavePreset = () => {
+    const snap = window.__torus?.snapshotSetup?.();
+    if (!snap || snap.probes.length === 0) return;
+    const created = buildCustomPreset({
+      name: saveName || `My Setup #${customPresets.length + 1}`,
+      description: saveDesc,
+      snapshot: snap,
+    });
+    setCustomPresets((prev) => saveCustomPreset(created, prev));
+    setActivePresetId(created.id);
+    setSaveOpen(false);
+    setSaveName("");
+    setSaveDesc("");
+  };
+
+  const removeCustomPreset = (id: string) => {
+    setCustomPresets((prev) => deleteCustomPreset(id, prev));
+    setActivePresetId((cur) => (cur === id ? null : cur));
+  };
 
   const renderPresetCard = (preset: TorusPreset, opts: { rank?: number; testId?: string; featured?: boolean } = {}) => {
     const isActive = activePresetId === preset.id;
     const pinnedCount = preset.probes.filter((p) => p.pinned).length;
     const numStr = String(preset.number).padStart(2, "0");
+    const plays = opts.featured ? displayPlayCount(preset.id, globalPopular, presetCounts) : 0;
     return (
       <button
         key={opts.featured ? `pop-${preset.id}` : preset.id}
@@ -3516,6 +3656,11 @@ export function InstrumentApp() {
         <p className="preset-desc">{preset.description}</p>
         <div className="preset-tags">
           {opts.rank !== undefined ? <span className="preset-tag is-num">#{numStr}</span> : null}
+          {plays > 0 ? (
+            <span className="preset-tag is-plays" data-testid={`plays-${preset.id}`}>
+              {plays} {plays === 1 ? "play" : "plays"}
+            </span>
+          ) : null}
           {preset.tags.map((tag) => (
             <span
               key={tag}
@@ -4044,8 +4189,17 @@ export function InstrumentApp() {
                       <div>
                         <h2 className="popular-title">
                           <span aria-hidden="true">★</span> Most Popular
+                          {globalSynced ? (
+                            <span className="popular-live-pill" data-testid="popular-live-badge">
+                              Live{globalTotalPlays > 0 ? ` · ${globalTotalPlays}` : ""}
+                            </span>
+                          ) : null}
                         </h2>
-                        <p className="popular-sub">Top 3 picks — tap any to crossfade in</p>
+                        <p className="popular-sub">
+                          {globalSynced
+                            ? "Global top 3 picks — tap any to crossfade in"
+                            : "Top 3 picks — tap any to crossfade in"}
+                        </p>
                       </div>
                       <button
                         type="button"
@@ -4079,6 +4233,150 @@ export function InstrumentApp() {
                           )}
                         </div>
                       </div>
+                    ) : null}
+                  </section>
+
+                  <section data-testid="presets-custom" className="custom-presets-box">
+                    <div className="custom-presets-head">
+                      <div>
+                        <h2 className="custom-presets-title">
+                          My Presets
+                          {customPresets.length > 0 ? (
+                            <span className="custom-count-pill">{customPresets.length}</span>
+                          ) : null}
+                        </h2>
+                        <p className="popular-sub">
+                          {specs.length > 0
+                            ? "Save your current shapes, pins, grid & spin"
+                            : "Drop or pick shapes first to save your own setup"}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="save-preset-open"
+                        disabled={specs.length === 0 || customPresets.length >= MAX_CUSTOM_PRESETS}
+                        onClick={() => (saveOpen ? setSaveOpen(false) : openSavePreset())}
+                        className={"save-preset-btn" + (saveOpen ? " is-open" : "")}
+                      >
+                        {saveOpen ? "Cancel" : "+ Save current"}
+                      </button>
+                    </div>
+
+                    {saveOpen && specs.length > 0 ? (
+                      <form
+                        data-testid="save-preset-form"
+                        className="save-preset-form"
+                        onSubmit={(event) => {
+                          event.preventDefault();
+                          commitSavePreset();
+                        }}
+                      >
+                        <input
+                          data-testid="save-preset-name"
+                          type="text"
+                          value={saveName}
+                          maxLength={36}
+                          required
+                          placeholder="Preset name"
+                          aria-label="Personal preset name"
+                          onChange={(event) => setSaveName(event.target.value)}
+                          className="save-preset-input"
+                        />
+                        <input
+                          data-testid="save-preset-desc"
+                          type="text"
+                          value={saveDesc}
+                          maxLength={110}
+                          placeholder="Short note (optional)"
+                          aria-label="Personal preset note"
+                          onChange={(event) => setSaveDesc(event.target.value)}
+                          className="save-preset-input is-sub"
+                        />
+                        <div className="save-preset-meta">
+                          <span>
+                            {specs.length} {specs.length === 1 ? "voice" : "voices"} ·{" "}
+                            {pinnedFlags.filter(Boolean).length} pinned · △{detail}
+                            {spinLocked ? " · Locked" : ""}
+                          </span>
+                          <button type="submit" data-testid="save-preset-submit" className="save-preset-submit">
+                            Save
+                          </button>
+                        </div>
+                      </form>
+                    ) : null}
+
+                    {customPresets.length > 0 ? (
+                      <div className="preset-list">
+                        {customPresets.map((preset) => {
+                          const isActive = activePresetId === preset.id;
+                          return (
+                            <div
+                              key={preset.id}
+                              className={"custom-preset-row" + (isActive ? " is-active" : "")}
+                            >
+                              <button
+                                type="button"
+                                data-testid={`custom-preset-${preset.id}`}
+                                data-preset-id={preset.id}
+                                data-active={isActive ? "true" : "false"}
+                                onClick={() => window.__torus?.applyPreset?.(preset)}
+                                className="custom-preset-main"
+                              >
+                                <div className="preset-card-top">
+                                  <div className="preset-card-title-wrap">
+                                    <span className="preset-num is-mine">Mine</span>
+                                    <span className="preset-name">{preset.name}</span>
+                                    {isActive ? <span className="preset-playing">Active</span> : null}
+                                  </div>
+                                  <span className="preset-dots" aria-hidden="true">
+                                    {preset.probes.slice(0, 9).map((p, idx) => (
+                                      <span
+                                        key={idx}
+                                        className={
+                                          "preset-dot" +
+                                          (p.pinned ? " is-pin" : "") +
+                                          (p.on === false ? " is-standby" : "")
+                                        }
+                                        style={{ backgroundColor: instrumentHex(p.instrument) }}
+                                      />
+                                    ))}
+                                  </span>
+                                </div>
+                                <p className="preset-tagline">{preset.tagline}</p>
+                                <p className="preset-desc">{preset.description}</p>
+                                <div className="preset-tags">
+                                  {preset.tags.map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className={
+                                        "preset-tag" +
+                                        (tag.includes("Pinned") ? " is-pin" : "") +
+                                        (tag.includes("3D") ? " is-spatial" : "")
+                                      }
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`delete-custom-preset-${preset.id}`}
+                                aria-label={`Delete saved preset ${preset.name}`}
+                                title="Delete saved preset"
+                                onClick={() => removeCustomPreset(preset.id)}
+                                className="custom-preset-del"
+                              >
+                                <Xero name="cross-mark" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : !saveOpen ? (
+                      <p className="custom-presets-empty">
+                        No personal presets saved yet — build or tweak a setup and save it here for instant recall.
+                      </p>
                     ) : null}
                   </section>
 
