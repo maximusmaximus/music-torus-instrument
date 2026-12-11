@@ -264,18 +264,19 @@ export class TorusView {
     this.shell.rotation.x = -Math.PI / 2;
     this.group.add(this.shell);
     this.ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.3, 0.012, 10, 48),
+      new THREE.TorusGeometry(0.32, 0.024, 12, 56),
       new THREE.MeshPhysicalMaterial({
-        color: NEON,
+        color: 0xffffff,
         emissive: NEON,
-        emissiveIntensity: 3.4,
-        metalness: 0.15,
-        roughness: 0.06,
-        transmission: 0.35,
+        emissiveIntensity: 4.2,
+        metalness: 0.1,
+        roughness: 0.05,
+        transmission: 0.18,
         thickness: 0.2,
         clearcoat: 1,
         clearcoatRoughness: 0.04,
         transparent: true,
+        opacity: 0.95,
       }),
     );
     this.ring.visible = false;
@@ -871,22 +872,22 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       this.normal.normalize();
       this.qAlign.setFromUnitVectors(this.up, this.normal);
       this.rollOnto(mesh, body.u, body.v, radius, t);
-      if (i === this.slot && spec.on) {
+      if (i === this.slot) {
         this.ring.visible = true;
         this.ring.position.copy(mesh.position);
-        this.qRing.setFromUnitVectors(this.ringAxis, this.normal);
-        this.ring.quaternion.copy(this.qRing);
-        this.ring.scale.setScalar(Math.max(0.85, radius / 0.18));
+        this.ring.quaternion.copy(this.camera.quaternion);
+        this.ring.scale.setScalar(Math.max(0.95, radius / 0.165));
         const ringMat = this.ring.material as THREE.MeshPhysicalMaterial;
         const hue = INSTRUMENT_COLOR[spec.instrument] ?? NEON;
-        ringMat.color.setHex(hue);
+        ringMat.color.setHex(0xffffff);
         ringMat.emissive.setHex(hue);
-        ringMat.emissiveIntensity = i === this.held ? 6 : 3.8;
+        ringMat.emissiveIntensity = !spec.on ? 1.8 : i === this.held ? 6.2 : 4.4;
+        ringMat.opacity = spec.on ? 0.96 : 0.48;
       }
       this.tagShape(i, mesh, radius, spec.on ? (this.shapeNotes[i] ?? "") : "");
       placed.push({ body, spec, world, midi: -1, pc: 0 });
     });
-    if (!specs[this.slot]?.on) this.ring.visible = false;
+    if (!specs[this.slot]) this.ring.visible = false;
     for (let i = specs.length; i < this.shapeTags.length; i++) {
       const tag = this.shapeTags[i];
       if (tag) tag.visible = false;

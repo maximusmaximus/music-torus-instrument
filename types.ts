@@ -2,8 +2,24 @@ export const SHAPES = ["sphere", "triangle", "box"] as const;
 
 export type ShapeId = (typeof SHAPES)[number];
 
-/** Five voices that sit in the glass: bowl, bar, breath, chime, bow. */
-export const INSTRUMENTS = ["glass", "mallet", "air", "bell", "string"] as const;
+/** Fifteen voices that sit in the glass (5 core + 10 extended timbres). */
+export const INSTRUMENTS = [
+  "glass",
+  "mallet",
+  "air",
+  "bell",
+  "string",
+  "organ",
+  "synth",
+  "bass",
+  "harp",
+  "brass",
+  "reed",
+  "choir",
+  "kalimba",
+  "pad",
+  "pulse",
+] as const;
 
 export type InstrumentId = (typeof INSTRUMENTS)[number];
 
@@ -55,7 +71,23 @@ export const INSTRUMENT_COLOR: Record<InstrumentId, number> = {
   air: 0xd6ff3a,
   bell: 0xc084fc,
   string: 0xff2bd6,
+  organ: 0x60a5fa,
+  synth: 0xfb7185,
+  bass: 0x34d399,
+  harp: 0xfbbf24,
+  brass: 0xf97316,
+  reed: 0xa3e635,
+  choir: 0xe879f9,
+  kalimba: 0x2dd4bf,
+  pad: 0x818cf8,
+  pulse: 0xf43f5e,
 };
+
+/** CSS `#rrggbb` string for a voice's signature color. */
+export function instrumentHex(id: InstrumentId): string {
+  const hex = INSTRUMENT_COLOR[id] ?? INSTRUMENT_COLOR.glass;
+  return `#${hex.toString(16).padStart(6, "0")}`;
+}
 
 /** World radius of a shape sitting in the cavity. */
 export function shapeRadius(shape: ShapeId, scale: number): number {
