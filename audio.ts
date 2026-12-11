@@ -147,6 +147,68 @@ const VOICE_PROFILES: Record<InstrumentId, VoiceProfile> = {
 /** Wait this long before a new triangle replaces the note, so an edge does not click. */
 const NOTE_HOLD = 0.09;
 
+export type AudioStaging = {
+  layerDrive: number;
+  voiceScale: number;
+  masterGain: number;
+  ceilingGain: number;
+  highpassHz: number;
+  presenceDb: number;
+  panningModel: PanningModelType;
+  refDistance: number;
+  rolloffFactor: number;
+};
+
+/** Balanced gain and speaker EQ profile for phone loudspeakers vs. desktop monitors/headphones. */
+export function audioStagingFor(mobile: boolean): AudioStaging {
+  if (mobile) {
+    return {
+      layerDrive: 3.4,
+      voiceScale: 0.95,
+      masterGain: 0.92,
+      ceilingGain: 0.82,
+      highpassHz: 95,
+      presenceDb: 3.2,
+      panningModel: "equalpower",
+      refDistance: 7.2,
+      rolloffFactor: 0.35,
+    };
+  }
+  return {
+    layerDrive: 3.4,
+    voiceScale: 0.46,
+    masterGain: 0.72,
+    ceilingGain: 0.82,
+    highpassHz: 28,
+    presenceDb: 0,
+    panningModel: "HRTF",
+    refDistance: 7.2,
+    rolloffFactor: 0.35,
+  };
+}
+
+function isMobileAudio(): boolean {
+  if (typeof window === "undefined") return false;
+  const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+  const touch = (navigator.maxTouchPoints ?? 0) > 0 && Math.min(window.innerWidth, window.innerHeight) <= 1024;
+  return coarse || touch;
+}
+
+/**
+ * Ask browsers exposing the Audio Session API (Safari 16.4+ / iOS) to route Web Audio
+ * as full-volume media playback through the main loudspeaker even if Silent mode is on.
+ */
+function configurePlaybackSession(): void {
+  if (typeof navigator === "undefined") return;
+  const nav = navigator as Navigator & { audioSession?: { type: string } };
+  if (!nav.audioSession) return;
+  try {
+    nav.audioSession.type = "playback";
+  } catch {
+    /* unsupported or restricted audio session mode */
+  }
+}
+
 /**
  * Spatial voices at the highest rate the browser will grant.
  * 96 kHz is requested first so the partials stay above the musical band;
@@ -163,6 +225,7 @@ export class SpatialEngine {
   private waves = new Map<InstrumentId, PeriodicWave>();
   private volumes: number[] = [0.8, 0.8, 0.8];
   private hd = true;
+  private mobile = false;
   private silenced = false;
   private muted = false;
 
@@ -172,8 +235,11 @@ export class SpatialEngine {
 
   async unlock(): Promise<void> {
     if (typeof window === "undefined") return;
+    configurePlaybackSession();
     if (!this.ctx) {
-      const ctx = this.openContext();
+      this.mobile = isMobileAudio();
+      const staging = audioStagingFor(this.mobile);
+      const ctx = this.openContext(this.mobile);
       if (!ctx) return;
       this.ctx = ctx;
       this.sampleRate = ctx.sampleRate;
@@ -182,24 +248,37 @@ export class SpatialEngine {
       master.gain.value = this.masterLevel();
       const dc = ctx.createBiquadFilter();
       dc.type = "highpass";
-      dc.frequency.value = 28;
+      dc.frequency.value = staging.highpassHz;
       dc.Q.value = 0.7;
       const glue = ctx.createDynamicsCompressor();
-      glue.threshold.value = -24;
-      glue.knee.value = 18;
-      glue.ratio.value = 2;
-      glue.attack.value = 0.02;
-      glue.release.value = 0.28;
+      glue.threshold.value = -14;
+      glue.knee.value = 12;
+      glue.ratio.value = 3;
+      glue.attack.value = 0.015;
+      glue.release.value = 0.22;
       const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -10;
-      limiter.knee.value = 6;
-      limiter.ratio.value = 12;
-      limiter.attack.value = 0.003;
-      limiter.release.value = 0.2;
+      limiter.threshold.value = -5;
+      limiter.knee.value = 4;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.14;
+      const ceiling = ctx.createGain();
+      ceiling.gain.value = staging.ceilingGain;
       master.connect(dc);
-      dc.connect(glue);
+      if (staging.presenceDb > 0) {
+        const presence = ctx.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = 1750;
+        presence.Q.value = 0.85;
+        presence.gain.value = staging.presenceDb;
+        dc.connect(presence);
+        presence.connect(glue);
+      } else {
+        dc.connect(glue);
+      }
       glue.connect(limiter);
-      limiter.connect(ctx.destination);
+      limiter.connect(ceiling);
+      ceiling.connect(ctx.destination);
       this.master = master;
 
       const listener = ctx.listener;
@@ -230,7 +309,7 @@ export class SpatialEngine {
   }
 
   private masterLevel(): number {
-    return this.silenced || this.muted ? 0 : 0.48;
+    return this.silenced || this.muted ? 0 : audioStagingFor(this.mobile).masterGain;
   }
 
   private rampMaster(seconds: number): void {
@@ -241,14 +320,12 @@ export class SpatialEngine {
     this.master.gain.setTargetAtTime(this.masterLevel(), now, seconds);
   }
 
-  private openContext(): AudioContext | null {
+  private openContext(mobile: boolean): AudioContext | null {
     const webkit = (window as unknown as { webkitAudioContext?: typeof AudioContext })
       .webkitAudioContext;
     const Ctor = window.AudioContext ?? webkit;
     if (!Ctor) return null;
-    const coarse =
-      typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
-    const rates = coarse ? [48000] : [96000, 48000];
+    const rates = mobile ? [48000] : [96000, 48000];
     for (const rate of rates) {
       try {
         return new Ctor({ sampleRate: rate, latencyHint: "interactive" });
@@ -270,12 +347,13 @@ export class SpatialEngine {
     filter.type = "lowpass";
     filter.frequency.value = this.brightness();
     filter.Q.value = 0.55;
+    const staging = audioStagingFor(this.mobile);
     const panner = ctx.createPanner();
-    panner.panningModel = "HRTF";
+    panner.panningModel = staging.panningModel;
     panner.distanceModel = "inverse";
-    panner.refDistance = 2.1;
+    panner.refDistance = staging.refDistance;
     panner.maxDistance = 48;
-    panner.rolloffFactor = 0.85;
+    panner.rolloffFactor = staging.rolloffFactor;
     gain.connect(filter);
     filter.connect(panner);
     panner.connect(master);
@@ -382,6 +460,7 @@ export class SpatialEngine {
     const detunes = profile.detuneCents ? [-profile.detuneCents, profile.detuneCents] : [0];
     const bus = ctx.createGain();
     bus.gain.value = 0;
+    const staging = audioStagingFor(this.mobile);
     const share = 1 / Math.sqrt(midis.length * detunes.length);
     const groups: OscillatorNode[][] = [];
     const now = ctx.currentTime;
@@ -394,7 +473,7 @@ export class SpatialEngine {
         osc.setPeriodicWave(wave);
         osc.frequency.setValueAtTime(hz, now);
         if (cents !== 0) osc.detune.setValueAtTime(cents, now);
-        partial.gain.setValueAtTime(profile.gain * share, now);
+        partial.gain.setValueAtTime(profile.gain * staging.layerDrive * share, now);
         osc.connect(partial);
         partial.connect(bus);
         osc.start(now);
@@ -476,7 +555,7 @@ export class SpatialEngine {
         if (Number.isFinite(pos.z)) pz.value += (pos.z - pz.value) * pull;
         const dist = Math.hypot(pos.x, pos.y - 1.35, pos.z - 8.2);
         const scaledBright = bright * (profile.cutoffScale ?? 1);
-        const open = Math.max(420, scaledBright * Math.min(1, 6.5 / Math.max(1.4, dist)));
+        const open = Math.max(420, scaledBright * Math.min(1, 7.5 / Math.max(1.4, dist)));
         const freq = voice.filter.frequency;
         freq.value += (open - freq.value) * 0.25;
       }
@@ -495,7 +574,7 @@ export class SpatialEngine {
         continue;
       }
       const level = this.volumes[i] ?? 0.8;
-      const target = 0.12 * level;
+      const target = audioStagingFor(this.mobile).voiceScale * level;
       const changed = voice.chord !== key || voice.instrument !== instrument;
       if (changed) {
         if (voice.holdKey !== key || voice.instrument !== instrument) {
@@ -547,9 +626,11 @@ export class SpatialEngine {
     filter.Q.value = profile.resonance ?? 0.55;
     layer.bus.connect(filter);
     filter.connect(master);
+    const staging = audioStagingFor(this.mobile);
+    const previewGain = staging.voiceScale * 0.8 * 0.95;
     const now = ctx.currentTime;
     layer.bus.gain.setValueAtTime(0, now);
-    layer.bus.gain.setTargetAtTime(0.11, now, Math.min(profile.attack ?? 0.045, 0.06));
+    layer.bus.gain.setTargetAtTime(previewGain, now, Math.min(profile.attack ?? 0.045, 0.06));
     const timer = window.setTimeout(() => this.stopPreview(), durationMs);
     this.previewState = { layer, filter, timer };
   }
