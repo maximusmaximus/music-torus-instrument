@@ -8,6 +8,7 @@ import {
   enterLandscapeStage,
   heldAngle,
   homePoseForViewport,
+  isMobileLandscapePlay,
   isPhoneLayout,
   NEAR_CAMERA_DIST,
   orientationMode,
@@ -75,6 +76,26 @@ describe("phone layout", () => {
 
     const deskFit = cameraFitDistance(1280 / 800, 30, homePoseForViewport(1280, 800));
     assert.ok(deskFit > 12 && deskFit < 18, `unexpected desktop fit distance ${deskFit}`);
+
+    const phoneLandStandard = cameraFitDistance(844 / 390, 30, homePoseForViewport(844, 390), false);
+    const phoneLandFullBleed = cameraFitDistance(844 / 390, 30, homePoseForViewport(844, 390), true);
+    assert.ok(
+      phoneLandFullBleed < phoneLandStandard - 1.5,
+      `full-bleed landscape fit (${phoneLandFullBleed}) should frame larger than docked (${phoneLandStandard})`,
+    );
+  });
+
+  it("hides buttons only on mobile phones tilted to landscape, restoring them in portrait and keeping desktop/tablets visible", () => {
+    assert.equal(isMobileLandscapePlay({ coarse: true, maxTouchPoints: 5, width: 844, height: 390 }), true);
+    assert.equal(isMobileLandscapePlay({ coarse: true, maxTouchPoints: 5, width: 932, height: 430 }), true);
+    assert.equal(isMobileLandscapePlay({ coarse: false, maxTouchPoints: 2, width: 844, height: 390 }), true);
+    // Portrait phone restores menus
+    assert.equal(isMobileLandscapePlay({ coarse: true, maxTouchPoints: 5, width: 390, height: 844 }), false);
+    // Tablets, touch laptops, and desktop browsers keep menus visible
+    assert.equal(isMobileLandscapePlay({ coarse: true, maxTouchPoints: 5, width: 1180, height: 820 }), false);
+    assert.equal(isMobileLandscapePlay({ coarse: false, maxTouchPoints: 10, width: 1536, height: 864 }), false);
+    assert.equal(isMobileLandscapePlay({ coarse: false, maxTouchPoints: 0, width: 1280, height: 800 }), false);
+    assert.equal(isMobileLandscapePlay({ coarse: false, maxTouchPoints: 0, width: 844, height: 390 }), false);
   });
 });
 

@@ -151,6 +151,7 @@ export class TorusView {
   private dist = 13.6;
   private fitted = false;
   private userZoomed = false;
+  private fullBleed = false;
   private lastPortrait: boolean | null = null;
   private detail = 0;
   private triMesh: THREE.Mesh | null = null;
@@ -354,12 +355,26 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     this.camera.updateProjectionMatrix();
     const portrait = h >= w;
     if (!this.fitted || (this.lastPortrait !== portrait && !this.userZoomed)) {
-      this.dist = cameraFitDistance(this.camera.aspect, this.camera.fov, homePoseForViewport(w, h));
+      this.dist = cameraFitDistance(
+        this.camera.aspect,
+        this.camera.fov,
+        homePoseForViewport(w, h),
+        this.fullBleed,
+      );
       this.fitted = true;
     } else {
       this.dist = Math.min(this.farDistance(), Math.max(NEAR_CAMERA_DIST, this.dist));
     }
     this.lastPortrait = portrait;
+    this.applyCamera();
+  }
+
+  setFullBleed(on: boolean): void {
+    if (this.fullBleed === on) return;
+    this.fullBleed = on;
+    if (this.fitted && !this.userZoomed) {
+      this.dist = this.fitDistance();
+    }
     this.applyCamera();
   }
 
@@ -485,7 +500,12 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
     const canvas = this.renderer.domElement;
     const w = canvas.clientWidth || window.innerWidth;
     const h = canvas.clientHeight || window.innerHeight;
-    return cameraFitDistance(this.camera.aspect || w / Math.max(1, h), this.camera.fov, pose ?? homePoseForViewport(w, h));
+    return cameraFitDistance(
+      this.camera.aspect || w / Math.max(1, h),
+      this.camera.fov,
+      pose ?? homePoseForViewport(w, h),
+      this.fullBleed,
+    );
   }
 
   nearDistance(): number {
@@ -525,7 +545,7 @@ diffuseColor.a = clamp((0.62 + veilFresnel * 0.34) * vVeil, 0.0, 1.0);
       const lookY = -Math.min(0.95, dist * tanV * 0.085);
       this.camera.lookAt(0, lookY, 0);
     } else {
-      this.camera.lookAt(0, -0.2, 0);
+      this.camera.lookAt(0, this.fullBleed ? 0 : -0.2, 0);
     }
   }
 

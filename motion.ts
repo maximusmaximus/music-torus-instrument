@@ -84,6 +84,93 @@ export function coastPose(pose: TorusPose, dt: number, locked: boolean): TorusPo
   };
 }
 
+export const MOTION_PATTERNS = [
+  "steady",
+  "pendulum",
+  "waltz",
+  "figure8",
+  "pulse-spin",
+  "vortex",
+] as const;
+
+export type MotionPattern = (typeof MOTION_PATTERNS)[number];
+
+export function isMotionPattern(value: unknown): value is MotionPattern {
+  return typeof value === "string" && (MOTION_PATTERNS as readonly string[]).includes(value);
+}
+
+export type PatternBase = {
+  vy: number;
+  vp: number;
+  roll: number;
+};
+
+/**
+ * Velocity-driven rotation choreography for locked presets. Yields smoothly to
+ * manual drags because velocity stays continuous and bounded inside SPIN_CAP.
+ */
+export function stepPatternPose(
+  pattern: MotionPattern,
+  base: PatternBase,
+  elapsed: number,
+  dt: number,
+  current: TorusPose & { roll: number },
+): TorusPose & { roll: number } {
+  const d = Math.min(Math.max(dt, 0), 0.05);
+  if (pattern === "steady") {
+    const next = coastPose(current, d, true);
+    return { ...next, roll: current.roll };
+  }
+  const t = Number.isFinite(elapsed) ? elapsed : 0;
+  let vy = base.vy;
+  let vp = base.vp;
+  let roll = current.roll;
+  switch (pattern) {
+    case "pendulum": {
+      vy = base.vy * Math.cos(t * 1.15);
+      vp = base.vp * Math.sin(t * 1.15);
+      roll = wrapPi(base.roll + 0.16 * Math.sin(t * 1.15));
+      break;
+    }
+    case "waltz": {
+      vy = base.vy * (0.62 + 0.52 * Math.cos(t * 1.35));
+      vp = base.vp * Math.sin(t * 0.9);
+      roll = wrapPi(base.roll + 0.24 * Math.sin(t * 0.9));
+      break;
+    }
+    case "figure8": {
+      vy = base.vy * Math.cos(t * 0.72);
+      vp = base.vp * Math.cos(t * 1.44);
+      roll = wrapPi(base.roll + 0.14 * Math.sin(t * 0.72));
+      break;
+    }
+    case "pulse-spin": {
+      const surge = 0.26 + 0.74 * (0.5 + 0.5 * Math.sin(t * 1.65));
+      vy = base.vy * surge;
+      vp = base.vp * (0.38 + 0.62 * Math.cos(t * 0.825));
+      break;
+    }
+    case "vortex": {
+      vy = base.vy * (0.84 + 0.26 * Math.sin(t * 0.95));
+      vp = base.vp * (0.8 + 0.34 * Math.cos(t * 1.25));
+      roll = wrapPi(current.roll + 0.22 * d);
+      break;
+    }
+  }
+  const sp = Math.hypot(vy, vp);
+  if (sp > SPIN_CAP) {
+    vy *= SPIN_CAP / sp;
+    vp *= SPIN_CAP / sp;
+  }
+  return {
+    yaw: wrapPi(current.yaw + vy * d),
+    pitch: wrapPi(current.pitch + vp * d),
+    vy,
+    vp,
+    roll,
+  };
+}
+
 /** Pointer travel over `dt` seconds, as spin to add. Right is +yaw, down is +pitch. */
 export function flickVelocity(dx: number, dy: number, dt: number): { vy: number; vp: number } {
   const d = Math.min(0.12, Math.max(dt, 0.008));
