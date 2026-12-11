@@ -1,29 +1,81 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { audioStagingFor } from "./audio.ts";
+import {
+  audioStagingFor,
+  isCompactSpeakerDevice,
+  isSpatialMode,
+  listenerForZoom,
+  mapSpatialVoice,
+} from "./audio.ts";
 
-function inverseDistanceGain(dist: number, refDistance: number, rolloffFactor: number): number {
-  return refDistance / (refDistance + rolloffFactor * Math.max(0, dist - refDistance));
-}
-
-describe("audio staging", () => {
-  it("delivers strong, loudspeaker-friendly mobile gain without excessive distance rolloff", () => {
+describe("audio staging & spatial mapping", () => {
+  it("delivers loudspeaker-friendly mobile gain with DAC headroom", () => {
     const mobile = audioStagingFor(true);
     const desktop = audioStagingFor(false);
-    const mobileDist = inverseDistanceGain(8.2, mobile.refDistance, mobile.rolloffFactor);
-    const desktopDist = inverseDistanceGain(8.2, desktop.refDistance, desktop.rolloffFactor);
-
-    // Single default glass note (profile.gain = 0.1, vol = 0.8) entering the master dynamics chain.
-    const mobilePeak = 0.1 * mobile.layerDrive * (mobile.voiceScale * 0.8) * mobileDist * mobile.masterGain;
-    const desktopPeak = 0.1 * desktop.layerDrive * (desktop.voiceScale * 0.8) * desktopDist * desktop.masterGain;
+    const mobilePeak = 0.1 * mobile.layerDrive * (mobile.voiceScale * 0.8) * mobile.masterGain;
+    const desktopPeak = 0.1 * desktop.layerDrive * (desktop.voiceScale * 0.8) * desktop.masterGain;
 
     assert.equal(mobile.panningModel, "equalpower");
     assert.equal(desktop.panningModel, "HRTF");
-    assert.ok(mobileDist > 0.9, `expected gentle distance attenuation, got ${mobileDist}`);
-    assert.ok(mobilePeak >= 0.2 && mobilePeak <= 0.45, `unexpected mobile pre-compressor peak: ${mobilePeak}`);
-    assert.ok(desktopPeak >= 0.07 && desktopPeak <= 0.2, `unexpected desktop pre-compressor peak: ${desktopPeak}`);
-    assert.ok(mobile.ceilingGain < 1, "post-limiter trim should leave DAC headroom against inter-sample peaks");
-    assert.ok(mobilePeak > desktopPeak * 2, "mobile speaker gain should sit meaningfully above desktop baseline");
-    assert.ok(mobile.highpassHz >= 80 && mobile.presenceDb > 0, "mobile chain should trim sub-rumble and add speaker presence");
+    assert.ok(mobilePeak >= 0.2 && mobilePeak <= 0.45, `unexpected mobile peak: ${mobilePeak}`);
+    assert.ok(desktopPeak >= 0.07 && desktopPeak <= 0.2, `unexpected desktop peak: ${desktopPeak}`);
+    assert.ok(mobile.ceilingGain < 1, "post-limiter trim should leave headroom");
+    assert.ok(mobilePeak > desktopPeak * 2, "mobile baseline should exceed desktop baseline");
+    assert.ok(mobile.highpassHz >= 80 && mobile.presenceDb > 0, "mobile chain should include speaker EQ");
+    assert.ok(desktop.reverbReturn > mobile.reverbReturn, "desktop hall return should exceed mobile speaker return");
+  });
+
+  it("keeps touchscreen laptops and wide tablets on the desktop HRTF profile", () => {
+    assert.equal(isCompactSpeakerDevice({ coarse: true, maxTouchPoints: 5, width: 390, height: 844 }), true);
+    assert.equal(isCompactSpeakerDevice({ coarse: true, maxTouchPoints: 5, width: 932, height: 430 }), true);
+    assert.equal(isCompactSpeakerDevice({ coarse: false, maxTouchPoints: 5, width: 412, height: 915 }), true);
+    assert.equal(isCompactSpeakerDevice({ coarse: false, maxTouchPoints: 10, width: 1536, height: 864 }), false);
+    assert.equal(isCompactSpeakerDevice({ coarse: false, maxTouchPoints: 10, width: 1920, height: 1080 }), false);
+    assert.equal(isCompactSpeakerDevice({ coarse: true, maxTouchPoints: 5, width: 820, height: 1180 }), false);
+    assert.equal(isCompactSpeakerDevice({ coarse: false, maxTouchPoints: 0, width: 1280, height: 800 }), false);
+  });
+
+  it("widens desktop azimuth beyond 45 degrees and pulls the listener closer when zooming in", () => {
+    const far = listenerForZoom(20, 12, "wide");
+    const fit = listenerForZoom(12, 12, "wide");
+    const near = listenerForZoom(3, 12, "wide");
+    assert.ok(near.pos.z < fit.pos.z && fit.pos.z < far.pos.z);
+
+    const rightEdgeFit = mapSpatialVoice({ x: 2.35, y: 0, z: 0 }, fit.pos, "wide");
+    const rightEdgeNear = mapSpatialVoice({ x: 2.35, y: 0, z: 0 }, near.pos, "wide");
+    const azFitDeg = (Math.atan2(rightEdgeFit.pos.x, fit.pos.z - rightEdgeFit.pos.z) * 180) / Math.PI;
+    const azNearDeg = (Math.atan2(rightEdgeNear.pos.x, near.pos.z - rightEdgeNear.pos.z) * 180) / Math.PI;
+    assert.ok(azFitDeg > 45, `expected wide azimuth > 45°, got ${azFitDeg}`);
+    assert.ok(azNearDeg > azFitDeg + 15, `expected zoom-in to widen azimuth (${azFitDeg} -> ${azNearDeg})`);
+
+    // Far rim sends more energy into the glass-hall reverb and softens high frequencies.
+    const front = mapSpatialVoice({ x: 0, y: 0, z: 2.1 }, fit.pos, "wide");
+    const back = mapSpatialVoice({ x: 0, y: 0, z: -2.1 }, fit.pos, "wide");
+    assert.ok(back.wetSend > front.wetSend + 0.15);
+    assert.ok(back.brightnessScale < front.brightnessScale);
+  });
+
+  it("centers the listener inside the ring for 360° surround and flattens cleanly in off mode", () => {
+    assert.equal(isSpatialMode("wide"), true);
+    assert.equal(isSpatialMode("inside"), true);
+    assert.equal(isSpatialMode("off"), true);
+    assert.equal(isSpatialMode("stereo"), false);
+
+    const insideListener = listenerForZoom(12, 12, "inside");
+    assert.equal(insideListener.pos.x, 0);
+    assert.equal(insideListener.pos.y, 0);
+    assert.equal(insideListener.pos.z, 0);
+    const originGuard = mapSpatialVoice({ x: 0, y: 0, z: 0 }, insideListener.pos, "inside");
+    assert.ok(originGuard.dist >= 1.4, "minimum distance guard prevents gain spikes inside listener head");
+    const behind = mapSpatialVoice({ x: 0, y: 0, z: 2.3 }, insideListener.pos, "inside");
+    const ahead = mapSpatialVoice({ x: 0, y: 0, z: -2.3 }, insideListener.pos, "inside");
+    assert.ok(behind.brightnessScale < ahead.brightnessScale);
+
+    const offListener = listenerForZoom(3, 12, "off");
+    assert.equal(offListener.rolloffFactor, 0);
+    const offVoice = mapSpatialVoice({ x: 2.35, y: 1.5, z: -2.1 }, offListener.pos, "off");
+    assert.deepEqual(offVoice.pos, { x: 0, y: 0, z: 0.8 });
+    assert.equal(offVoice.wetSend, 0);
+    assert.equal(offVoice.brightnessScale, 1);
   });
 });

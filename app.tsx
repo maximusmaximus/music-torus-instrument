@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import QRCode from "qrcode";
-import { SpatialEngine } from "./audio";
+import { isCompactSpeakerDevice, isSpatialMode, SPATIAL_MODES, SpatialEngine, type SpatialMode } from "./audio";
 import type { CavityWorld } from "./cavity";
 import { HandRig, liftFromDrag, rollFromTwist } from "./gestures";
 import {
@@ -79,6 +79,7 @@ import { Xero } from "./xero";
 
 const MERGE_KEY = "torus-merge-v1";
 const DETAIL_KEY = "torus-detail-v2";
+const SPATIAL_KEY = "torus-spatial-v1";
 const GRAVITY_MAG = 9.2;
 
 type GyroState = "unavailable" | "prompt" | "on" | "off" | "denied";
@@ -130,6 +131,8 @@ type TorusHandle = {
   disconnect?: () => void;
   toggleGyro?: () => void;
   previewVoice?: (instrument: InstrumentId) => void;
+  setSpatialMode?: (mode: SpatialMode) => void;
+  getSpatialMode?: () => SpatialMode;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
 };
 
@@ -295,6 +298,27 @@ function RecenterIcon() {
       <circle cx="12" cy="12" r="5.5" />
       <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
       <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function SpatialIcon({ mode }: { mode: SpatialMode }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" />
+      {mode === "off" ? (
+        <path d="M4.5 4.5 19.5 19.5" opacity="0.75" />
+      ) : mode === "inside" ? (
+        <>
+          <circle cx="12" cy="12" r="5.8" strokeDasharray="3 2.6" />
+          <circle cx="12" cy="12" r="9.3" />
+        </>
+      ) : (
+        <>
+          <path d="M8.1 8.1a5.5 5.5 0 0 0 0 7.8M15.9 8.1a5.5 5.5 0 0 1 0 7.8" />
+          <path d="M5.2 5.2a9.6 9.6 0 0 0 0 13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6" />
+        </>
+      )}
     </svg>
   );
 }
@@ -551,6 +575,10 @@ export function InstrumentApp() {
   const [fsOn, setFsOn] = useState(false);
   const [canFs, setCanFs] = useState(false);
   const [handheld, setHandheld] = useState(false);
+  const [compactSpeaker, setCompactSpeaker] = useState(false);
+  const [spatial, setSpatial] = useState<SpatialMode>("wide");
+  const spatialRef = useRef<SpatialMode>("wide");
+  const spatialSavedRef = useRef(false);
   const [orientation, setOrientation] = useState<"portrait" | "landscape">("portrait");
   const [gyroState, setGyroState] = useState<GyroState>("unavailable");
   const [tiltNotice, setTiltNotice] = useState("");
@@ -609,12 +637,27 @@ export function InstrumentApp() {
     const params = new URLSearchParams(window.location.search);
     const control = normalizePairCode(params.get("control") || "");
     const listen = normalizePairCode(params.get("listen") || "");
-    const phone = isPhoneLayout({
+    const viewport = {
       coarse: window.matchMedia("(pointer: coarse)").matches,
       maxTouchPoints: navigator.maxTouchPoints || 0,
       width: window.innerWidth,
       height: window.innerHeight,
-    });
+    };
+    const phone = isPhoneLayout(viewport);
+    const compact = isCompactSpeakerDevice(viewport);
+    let savedSpatial: SpatialMode | null = null;
+    try {
+      const raw = localStorage.getItem(SPATIAL_KEY);
+      if (isSpatialMode(raw)) savedSpatial = raw;
+    } catch {
+      /* private mode */
+    }
+    const initialSpatial: SpatialMode = savedSpatial ?? (compact ? "off" : "wide");
+    spatialSavedRef.current = savedSpatial !== null;
+    spatialRef.current = initialSpatial;
+    setSpatial(initialSpatial);
+    setCompactSpeaker(compact);
+    window.__torus?.setSpatialMode?.(initialSpatial);
     handheldRef.current = phone;
     setHandheld(phone);
     setOrientation(orientationMode(window.innerWidth, window.innerHeight));
@@ -643,14 +686,25 @@ export function InstrumentApp() {
         webkitCurrentFullScreenElement?: Element | null;
       };
       setFsOn(fullscreenActive(doc));
-      const phone = isPhoneLayout({
+      const viewport = {
         coarse: window.matchMedia("(pointer: coarse)").matches,
         maxTouchPoints: navigator.maxTouchPoints || 0,
         width: window.innerWidth,
         height: window.innerHeight,
-      });
+      };
+      const phone = isPhoneLayout(viewport);
+      const compact = isCompactSpeakerDevice(viewport);
       handheldRef.current = phone;
       setHandheld(phone);
+      setCompactSpeaker(compact);
+      if (!spatialSavedRef.current) {
+        const autoMode: SpatialMode = compact ? "off" : "wide";
+        if (spatialRef.current !== autoMode) {
+          spatialRef.current = autoMode;
+          setSpatial(autoMode);
+          window.__torus?.setSpatialMode?.(autoMode);
+        }
+      }
       setOrientation(orientationMode(window.innerWidth, window.innerHeight));
     };
     sync();
@@ -789,6 +843,7 @@ export function InstrumentApp() {
     let bootedLocal = false;
     let lastAudioLocked = false;
     const audio = new SpatialEngine();
+    audio.setSpatialMode(spatialRef.current);
     let view: TorusView | null = null;
     let cavity: CavityWorld | null = null;
     let room: RoomClient | null = null;
@@ -1765,6 +1820,12 @@ export function InstrumentApp() {
       audio.setSilenced(tracking);
       audio.setMuted(effectiveMute, muteFade);
       audio.setQuality(true);
+      if (audio.getSpatialMode() !== spatialRef.current) {
+        audio.setSpatialMode(spatialRef.current);
+      }
+      if (view) {
+        audio.setListenerDistance(view.distance(), view.fitDistance(home));
+      }
       audio.setLevels(specsRef.current.map((spec) => (spec.on ? spec.volume : 0)));
       audio.sync(
         notes,
@@ -1966,6 +2027,13 @@ export function InstrumentApp() {
           }
         });
       },
+      setSpatialMode: (mode) => {
+        if (!isSpatialMode(mode)) return;
+        spatialRef.current = mode;
+        audio.setSpatialMode(mode);
+        setSpatial(mode);
+      },
+      getSpatialMode: () => audio.getSpatialMode(),
       setHoldZoom: (dir) => {
         holdZoomDir = dir;
       },
@@ -2668,6 +2736,47 @@ export function InstrumentApp() {
     );
   };
 
+  const cycleSpatial = () => {
+    unlockRef.current(false);
+    const idx = SPATIAL_MODES.indexOf(spatialRef.current);
+    const next = SPATIAL_MODES[(idx + 1) % SPATIAL_MODES.length] ?? "wide";
+    spatialSavedRef.current = true;
+    spatialRef.current = next;
+    setSpatial(next);
+    window.__torus?.setSpatialMode?.(next);
+    try {
+      localStorage.setItem(SPATIAL_KEY, next);
+    } catch {
+      /* private mode */
+    }
+  };
+
+  const renderSpatialButton = (isPad: boolean) => {
+    if (isPad || (compactSpeaker && role === "solo")) return null;
+    const label = spatial === "inside" ? "3D Inside" : spatial === "wide" ? "3D Wide" : "3D Off";
+    const title =
+      spatial === "inside"
+        ? "3D Inside — 360° HRTF surround centered inside the ring (best on headphones). Click to turn off."
+        : spatial === "wide"
+          ? "3D Wide — wide HRTF stage tied to zoom with glass-hall reverb. Click for 360° Inside."
+          : "3D Off — dry centered stereo. Click for 3D Wide spatial audio.";
+    return (
+      <button
+        type="button"
+        data-testid="spatial-toggle"
+        data-mode={spatial}
+        aria-label={title}
+        title={title}
+        aria-pressed={spatial !== "off"}
+        onClick={cycleSpatial}
+        className={`sub-pill spatial-pill is-${spatial}`}
+      >
+        <SpatialIcon mode={spatial} />
+        <span>{label}</span>
+      </button>
+    );
+  };
+
   const renderTopChrome = (isPad: boolean) => (
     <header data-dock className="chrome-header">
       <div className="chrome-bar" data-testid="top-bar">
@@ -2820,6 +2929,7 @@ export function InstrumentApp() {
           <span>Recenter</span>
         </button>
         {renderTiltButton()}
+        {renderSpatialButton(isPad)}
         {isPad ? (
           <button
             type="button"
