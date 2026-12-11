@@ -38,6 +38,7 @@ export function cameraFitDistance(
   pose: { yaw: number; pitch: number; roll?: number } = aspect < 1
     ? { yaw: 0.28, pitch: Math.PI / 2, roll: 0 }
     : { yaw: 0.62, pitch: 0.92, roll: 0 },
+  fullBleed = false,
 ): number {
   const safeAspect = Math.max(0.25, Number.isFinite(aspect) ? aspect : 1);
   const vFov = (fovDeg * Math.PI) / 180;
@@ -45,8 +46,8 @@ export function cameraFitDistance(
   const tanH = Math.max(0.04, tanV * safeAspect);
   const ext = torusScreenExtents(pose);
   const portrait = safeAspect < 1;
-  const fillX = portrait ? 0.88 : 0.8;
-  const fillY = portrait ? 0.56 : safeAspect > 1.8 ? 0.62 : 0.72;
+  const fillX = portrait ? 0.88 : fullBleed ? 0.9 : 0.8;
+  const fillY = portrait ? 0.56 : fullBleed ? 0.84 : safeAspect > 1.8 ? 0.62 : 0.72;
   const distX = ext.rx / (fillX * tanH) + ext.rz * 0.55;
   const distY = ext.ry / (fillY * tanV) + ext.rz * 0.55;
   const along = Math.hypot(CAMERA_ELEVATION, 1);
@@ -89,6 +90,24 @@ export function shouldLockOrientation(width: number, height: number): boolean {
 
 export function orientationMode(width: number, height: number): "portrait" | "landscape" {
   return height >= width ? "portrait" : "landscape";
+}
+
+/**
+ * True when a handheld phone is tilted to landscape. Hides buttons and menus so
+ * the user can play full-bleed with their current setup while keeping desktops,
+ * laptops, and large tablets unaffected.
+ */
+export function isMobileLandscapePlay(input: {
+  coarse: boolean;
+  maxTouchPoints: number;
+  width: number;
+  height: number;
+}): boolean {
+  if (input.width <= input.height) return false;
+  const short = Math.min(input.width, input.height);
+  const long = Math.max(input.width, input.height);
+  if (input.coarse) return short <= 600;
+  return input.maxTouchPoints > 0 && short <= 540 && long <= 960;
 }
 
 /**

@@ -418,11 +418,15 @@ export class SpatialEngine {
   sampleRate = 0;
   private voices: Voice[] = [];
   private master: GainNode | null = null;
+  private sceneGain: GainNode | null = null;
   private dcFilter: BiquadFilterNode | null = null;
   private presenceFilter: BiquadFilterNode | null = null;
   private reverbIn: GainNode | null = null;
   private reverbReturn: GainNode | null = null;
   private previewState: { layer: Layer; filter: BiquadFilterNode; wet: GainNode | null; timer: number } | null = null;
+  private presetFadeSeq = 0;
+  private presetFadeTimer: number | null = null;
+  private pendingFadeInSec: number | null = null;
   private waves = new Map<InstrumentId, PeriodicWave>();
   private volumes: number[] = [0.8, 0.8, 0.8];
   private hd = true;
@@ -580,13 +584,24 @@ export class SpatialEngine {
       limiter.release.value = 0.14;
       const ceiling = ctx.createGain();
       ceiling.gain.value = staging.ceilingGain;
-      master.connect(dc);
+      const sceneGain = ctx.createGain();
+      sceneGain.gain.value = this.pendingFadeInSec ? 0.0001 : 1;
+      master.connect(sceneGain);
+      sceneGain.connect(dc);
       dc.connect(presence);
       presence.connect(glue);
       glue.connect(limiter);
       limiter.connect(ceiling);
       ceiling.connect(ctx.destination);
       this.master = master;
+      this.sceneGain = sceneGain;
+      if (this.pendingFadeInSec) {
+        const inSec = this.pendingFadeInSec;
+        this.pendingFadeInSec = null;
+        const now = ctx.currentTime;
+        sceneGain.gain.setValueAtTime(0.0001, now);
+        sceneGain.gain.setTargetAtTime(1, now + 0.035, Math.max(0.08, inSec / 3));
+      }
 
       this.updateListener(true);
       this.voices = [0, 1, 2].map(() => this.makeVoice(ctx, master));
@@ -953,7 +968,82 @@ export class SpatialEngine {
     this.previewState = { layer, filter, wet, timer };
   }
 
+  getSceneGain(): number {
+    return this.sceneGain?.gain.value ?? 1;
+  }
+
+  /**
+   * Smoothly fade out active voices, execute `onSwap` at the quiet trough so a new
+   * preset loads click-free, then swell smoothly into the new scene.
+   */
+  fadeForPreset(
+    onSwap: () => void,
+    opts: { outSec?: number; inSec?: number } = {},
+  ): void {
+    const outSec = Math.max(0.04, opts.outSec ?? 0.18);
+    const inSec = Math.max(0.15, opts.inSec ?? 0.84);
+    const seq = ++this.presetFadeSeq;
+    if (this.presetFadeTimer !== null) {
+      window.clearTimeout(this.presetFadeTimer);
+      this.presetFadeTimer = null;
+    }
+    this.stopPreview();
+    const ctx = this.ctx;
+    const scene = this.sceneGain;
+    const hasSound = this.voices.some((v) => v.level > 0.004 && v.chord !== "");
+    if (!ctx || !scene) {
+      this.pendingFadeInSec = inSec;
+      onSwap();
+      return;
+    }
+    const fadeIn = () => {
+      if (seq !== this.presetFadeSeq) return;
+      const c = this.ctx;
+      const g = this.sceneGain;
+      if (!c || !g) return;
+      const t = c.currentTime;
+      g.gain.cancelScheduledValues(t);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.setTargetAtTime(1, t + 0.04, Math.max(0.08, inSec / 3));
+    };
+    const resetAndSwap = () => {
+      if (seq !== this.presetFadeSeq) return;
+      const c = this.ctx;
+      const t = c?.currentTime ?? 0;
+      for (const voice of this.voices) {
+        this.stopOscs(voice, t);
+        voice.level = 0;
+        if (c) {
+          voice.gain.gain.cancelScheduledValues(t);
+          voice.gain.gain.setValueAtTime(0, t);
+        }
+      }
+      onSwap();
+      fadeIn();
+    };
+    const now = ctx.currentTime;
+    if (!hasSound || this.muted || this.silenced) {
+      scene.gain.cancelScheduledValues(now);
+      scene.gain.setValueAtTime(0.0001, now);
+      resetAndSwap();
+      return;
+    }
+    scene.gain.cancelScheduledValues(now);
+    scene.gain.setValueAtTime(Math.max(0.0001, scene.gain.value), now);
+    scene.gain.setTargetAtTime(0.0001, now, outSec / 3);
+    this.presetFadeTimer = window.setTimeout(() => {
+      this.presetFadeTimer = null;
+      resetAndSwap();
+    }, Math.round(outSec * 1000));
+  }
+
   dispose(): void {
+    this.presetFadeSeq += 1;
+    if (this.presetFadeTimer !== null) {
+      window.clearTimeout(this.presetFadeTimer);
+      this.presetFadeTimer = null;
+    }
+    this.pendingFadeInSec = null;
     this.stopPreview();
     const now = this.ctx?.currentTime ?? 0;
     for (const voice of this.voices) this.stopOscs(voice, now);
@@ -961,6 +1051,7 @@ export class SpatialEngine {
     this.ctx = null;
     this.voices = [];
     this.master = null;
+    this.sceneGain = null;
     this.dcFilter = null;
     this.presenceFilter = null;
     this.reverbIn = null;

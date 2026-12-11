@@ -116,6 +116,12 @@ export class CavityWorld {
     else if (this.grabIndex > index) this.grabIndex -= 1;
   }
 
+  /** Drop every live actor so a freshly loaded preset spawns cleanly at its exact coordinates. */
+  reset(): void {
+    while (this.actors.length > 0) this.forget(this.actors.length - 1);
+    this.release();
+  }
+
   /** Match the live roster. New shapes appear at `poses`. Existing ones keep their motion. */
   sync(specs: ProbeSpec[], poses: Vec3[]): void {
     while (this.actors.length > specs.length) this.forget(this.actors.length - 1);

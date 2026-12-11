@@ -15,6 +15,8 @@ import {
   stepBodies,
   stepPose,
   coastPose,
+  MOTION_PATTERNS,
+  stepPatternPose,
   blendSpin,
   deviceGravity,
   flickVelocity,
@@ -396,5 +398,23 @@ describe("torus pose", () => {
     const uv = topSpawnUv(vertical, 0);
     const world = posePoint(vertical, torusPoint(uv.u, 0));
     assert.ok(world.y > 2.2, `expected spawn near top rim (+2.35), got y=${world.y}`);
+  });
+
+  it("steps all preset motion patterns smoothly inside SPIN_CAP", () => {
+    for (const pattern of MOTION_PATTERNS) {
+      let cur = { yaw: 0.3, pitch: 1.1, vy: 0.6, vp: 0.4, roll: 0.1 };
+      const base = { vy: 0.6, vp: 0.4, roll: 0.1 };
+      let moved = false;
+      for (let i = 1; i <= 120; i++) {
+        const next = stepPatternPose(pattern, base, i * (1 / 60), 1 / 60, cur);
+        assert.ok(Number.isFinite(next.yaw) && Math.abs(next.yaw) <= Math.PI);
+        assert.ok(Number.isFinite(next.pitch) && Math.abs(next.pitch) <= Math.PI);
+        assert.ok(Number.isFinite(next.roll) && Math.abs(next.roll) <= Math.PI);
+        assert.ok(Math.hypot(next.vy, next.vp) <= SPIN_CAP + 1e-6);
+        if (Math.abs(next.yaw - cur.yaw) + Math.abs(next.pitch - cur.pitch) > 1e-4) moved = true;
+        cur = next;
+      }
+      assert.ok(moved, `pattern ${pattern} should advance pose`);
+    }
   });
 });

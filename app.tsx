@@ -19,17 +19,33 @@ import {
   pointToTorus,
   scaleSpin,
   screenDragInRoll,
+  stepPatternPose,
   topSpawnUv,
   TUMBLE,
   tumble,
   wrap,
   wrapPi,
   type Drive,
+  type MotionPattern,
+  type PatternBase,
   type ProbeBody,
   type ShelfSpot,
   type TorusPose,
   type Vec3,
 } from "./motion";
+import {
+  findPreset,
+  loadPresetCounts,
+  PRESET_TIER_LABELS,
+  PRESET_TIERS,
+  PRESETS,
+  rankedPopularPresets,
+  recordPresetPlay,
+  resolvePresetProbes,
+  type PresetPlayCounts,
+  type PresetTier,
+  type TorusPreset,
+} from "./presets";
 import {
   classifySignalingStatus,
   describeTransport,
@@ -46,6 +62,7 @@ import {
   fullscreenActive,
   heldAngle,
   homePoseForViewport,
+  isMobileLandscapePlay,
   isPhoneLayout,
   orientationMode,
 } from "./stage";
@@ -134,6 +151,9 @@ type TorusHandle = {
   setSpatialMode?: (mode: SpatialMode) => void;
   getSpatialMode?: () => SpatialMode;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
+  applyPreset?: (presetId: string) => void;
+  getPattern?: () => MotionPattern;
+  getSceneGain?: () => number;
 };
 
 declare global {
@@ -560,6 +580,11 @@ export function InstrumentApp() {
   const [detail, setDetail] = useState(6);
   const [slot, setSlot] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [infoTab, setInfoTab] = useState<"presets" | "guide">("presets");
+  const [presetTier, setPresetTier] = useState<"all" | PresetTier>("all");
+  const [morePopular, setMorePopular] = useState(false);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [presetCounts, setPresetCounts] = useState<PresetPlayCounts>(() => loadPresetCounts());
   const [role, setRole] = useState<PairRole>("solo");
   const [code, setCode] = useState("");
   const [draft, setDraft] = useState("");
@@ -576,6 +601,10 @@ export function InstrumentApp() {
   const [canFs, setCanFs] = useState(false);
   const [handheld, setHandheld] = useState(false);
   const [compactSpeaker, setCompactSpeaker] = useState(false);
+  const [chromeHidden, setChromeHidden] = useState(false);
+  const chromeHiddenRef = useRef(false);
+  const [landscapeHint, setLandscapeHint] = useState(false);
+  const landscapeHintTimer = useRef<number | null>(null);
   const [spatial, setSpatial] = useState<SpatialMode>("wide");
   const spatialRef = useRef<SpatialMode>("wide");
   const spatialSavedRef = useRef(false);
@@ -694,9 +723,29 @@ export function InstrumentApp() {
       };
       const phone = isPhoneLayout(viewport);
       const compact = isCompactSpeakerDevice(viewport);
+      const hideChrome = isMobileLandscapePlay(viewport);
       handheldRef.current = phone;
       setHandheld(phone);
       setCompactSpeaker(compact);
+      if (hideChrome !== chromeHiddenRef.current) {
+        chromeHiddenRef.current = hideChrome;
+        setChromeHidden(hideChrome);
+        if (landscapeHintTimer.current !== null) {
+          window.clearTimeout(landscapeHintTimer.current);
+          landscapeHintTimer.current = null;
+        }
+        if (hideChrome) {
+          setVoiceMenu(null);
+          setVolPop(null);
+          setLandscapeHint(true);
+          landscapeHintTimer.current = window.setTimeout(() => {
+            landscapeHintTimer.current = null;
+            setLandscapeHint(false);
+          }, 2400);
+        } else {
+          setLandscapeHint(false);
+        }
+      }
       if (!spatialSavedRef.current) {
         const autoMode: SpatialMode = compact ? "off" : "wide";
         if (spatialRef.current !== autoMode) {
@@ -713,6 +762,10 @@ export function InstrumentApp() {
     document.addEventListener("fullscreenchange", sync);
     document.addEventListener("webkitfullscreenchange", sync);
     return () => {
+      if (landscapeHintTimer.current !== null) {
+        window.clearTimeout(landscapeHintTimer.current);
+        landscapeHintTimer.current = null;
+      }
       window.removeEventListener("resize", sync);
       window.removeEventListener("orientationchange", sync);
       document.removeEventListener("fullscreenchange", sync);
@@ -813,9 +866,13 @@ export function InstrumentApp() {
       roll: home.roll,
     };
     const spin: TorusPose = { yaw: home.yaw, pitch: home.pitch, vy: 0, vp: 0 };
+    let activePattern: MotionPattern = "steady";
+    let patternBase: PatternBase = { vy: 0, vp: 0, roll: home.roll };
+    let patternElapsed = 0;
     let userRoll = home.roll;
     let lift = 0;
     let zoomTarget: number | null = null;
+    let presetZoomRatio: number | null = null;
     let holdZoomDir: -1 | 0 | 1 = 0;
     const gyroOff = { yaw: 0, pitch: 0, roll: 0 };
     const gyro = {
@@ -1121,6 +1178,8 @@ export function InstrumentApp() {
       userTurned = false;
       orbiting = false;
       homing = true;
+      activePattern = "steady";
+      presetZoomRatio = null;
       spin.vy = 0;
       spin.vp = 0;
       if (view) zoomTarget = view.fitDistance(home);
@@ -1707,7 +1766,24 @@ export function InstrumentApp() {
           if (Math.abs(lift) < 0.01) lift = 0;
           view?.setLift(lift);
           if (angleHome && lift === 0) homing = false;
+        } else if (spinLockRef.current && activePattern !== "steady") {
+          patternElapsed += dt;
+          const stepped = stepPatternPose(activePattern, patternBase, patternElapsed, dt, {
+            yaw: spin.yaw,
+            pitch: spin.pitch,
+            vy: spin.vy,
+            vp: spin.vp,
+            roll: userRoll,
+          });
+          spin.yaw = stepped.yaw;
+          spin.pitch = stepped.pitch;
+          spin.vy = stepped.vy;
+          spin.vp = stepped.vp;
+          userRoll = stepped.roll;
         } else {
+          if (!spinLockRef.current && activePattern !== "steady") {
+            activePattern = "steady";
+          }
           const stepped = coastPose(spin, dt, spinLockRef.current);
           spin.yaw = stepped.yaw;
           spin.pitch = stepped.pitch;
@@ -1926,6 +2002,111 @@ export function InstrumentApp() {
       syncPinned();
     };
 
+    const readViewport = () => ({
+      coarse: window.matchMedia("(pointer: coarse)").matches,
+      maxTouchPoints: navigator.maxTouchPoints || 0,
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+
+    const applyPreset = (presetOrId: string | TorusPreset) => {
+      const preset = typeof presetOrId === "string" ? findPreset(presetOrId) : presetOrId;
+      if (!preset) return;
+      unlock(false);
+      setInfoOpen(false);
+      setVoiceMenu(null);
+      setVolPop(null);
+      setVoicePick(null);
+      voicePickRef.current = null;
+      setActivePresetId(preset.id);
+      setPresetCounts((prev) => recordPresetPlay(preset.id, prev));
+
+      const install = () => {
+        if (disposed) return;
+        const resolved = resolvePresetProbes(preset);
+        cavity?.reset();
+        bodies.length = 0;
+        parked.length = 0;
+        stuckNotes.length = 0;
+        const nextSpecs: ProbeSpec[] = [];
+        for (const item of resolved) {
+          bodies.push({ u: item.u, v: item.v, vu: 0, vv: 0 });
+          parked.push(item.pinned ? { ...item.local } : null);
+          stuckNotes.push([]);
+          nextSpecs.push(item.spec);
+        }
+        const detailNext = clampDetail(preset.detail);
+        const mergeNext = clampMerge(preset.merge);
+        applyDetail(detailNext);
+        applyMerge(mergeNext);
+        applySpecs(nextSpecs);
+        slotRef.current = 0;
+        setSlot(0);
+        held = null;
+        extracting = false;
+        dragLocal = null;
+        orbiting = false;
+        homing = false;
+        userTurned = true;
+
+        spin.yaw = wrapPi(preset.pose.yaw);
+        spin.pitch = wrapPi(preset.pose.pitch);
+        spin.vy = preset.pose.vy;
+        spin.vp = preset.pose.vp;
+        userRoll = wrapPi(preset.pose.roll);
+        lift = preset.pose.lift;
+        view?.setLift(lift);
+
+        spinLockRef.current = preset.spinLocked;
+        setSpinLocked(preset.spinLocked);
+        activePattern = preset.spinLocked ? preset.pattern : "steady";
+        patternBase = {
+          vy: preset.pose.vy,
+          vp: preset.pose.vp,
+          roll: userRoll,
+        };
+        patternElapsed = 0;
+        showSpin();
+        view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
+        view?.setDetail(detailNext);
+
+        if (cavity) {
+          cavity.setPose(orbit, liveGravity);
+          cavity.setGlass(detailNext);
+          cavity.sync(
+            nextSpecs,
+            resolved.map((item) => item.local),
+          );
+          for (let i = 0; i < resolved.length; i++) {
+            if (parked[i]) cavity.pin(i, parked[i]!);
+          }
+        }
+        syncPinned();
+
+        const compactNow = isCompactSpeakerDevice(readViewport());
+        if (!compactNow || spatialRef.current !== "off") {
+          spatialRef.current = preset.spatial;
+          audio.setSpatialMode(preset.spatial);
+          setSpatial(preset.spatial);
+        }
+
+        presetZoomRatio = preset.zoomRatio;
+        if (view) {
+          const targetFit = view.fitDistance(orbit);
+          zoomTarget = Math.min(
+            view.farDistance(),
+            Math.max(view.nearDistance() + 0.4, targetFit * preset.zoomRatio),
+          );
+        }
+
+        if (room && roleRef.current === "hand" && drivingRef.current) {
+          pushHandPacket(room, performance.now());
+        }
+      };
+
+      audio.fadeForPreset(install, { outSec: 0.18, inSec: 0.85 });
+    };
+
     window.__torus = {
       ready: false,
       setDrive: (x, y) => {
@@ -1997,10 +2178,12 @@ export function InstrumentApp() {
       recenter,
       fitView: () => {
         zoomTarget = null;
+        presetZoomRatio = null;
         view?.fitView(currentHome());
       },
       zoomBy: (delta) => {
         zoomTarget = null;
+        presetZoomRatio = null;
         view?.zoomBy(delta);
       },
       shellAt: (x, y) => view?.shellLocal(x, y) != null,
@@ -2035,8 +2218,12 @@ export function InstrumentApp() {
       },
       getSpatialMode: () => audio.getSpatialMode(),
       setHoldZoom: (dir) => {
+        if (dir !== 0) presetZoomRatio = null;
         holdZoomDir = dir;
       },
+      applyPreset: (presetId) => applyPreset(presetId),
+      getPattern: () => activePattern,
+      getSceneGain: () => audio.getSceneGain(),
     };
 
     const boot = async () => {
@@ -2044,6 +2231,7 @@ export function InstrumentApp() {
       if (disposed || !canvas) return;
       try {
         view = new TorusView(canvas);
+        view.setFullBleed(isMobileLandscapePlay(readViewport()));
         view.setPose(orbit.yaw, orbit.pitch, orbit.roll);
         view.resize();
       } catch {
@@ -2065,11 +2253,24 @@ export function InstrumentApp() {
     const onResize = () => {
       home = currentHome();
       const nowPortrait = orientationMode(window.innerWidth, window.innerHeight) === "portrait";
+      const fullBleed = isMobileLandscapePlay(readViewport());
+      view?.setFullBleed(fullBleed);
       view?.resize();
       if (nowPortrait !== lastPortrait) {
         lastPortrait = nowPortrait;
         if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
-        if (!userTurned && !orbiting) homing = true;
+        const hasSetup =
+          activePattern !== "steady" ||
+          Math.hypot(spin.vy, spin.vp) > 0.02 ||
+          specsRef.current.length > 0;
+        if (!userTurned && !orbiting && !hasSetup) homing = true;
+        if (presetZoomRatio !== null && view) {
+          const baseFit = view.fitDistance(hasSetup ? orbit : home);
+          zoomTarget = Math.min(
+            view.farDistance(),
+            Math.max(view.nearDistance() + 0.4, baseFit * presetZoomRatio),
+          );
+        }
       }
     };
     const observer = new ResizeObserver(onResize);
@@ -2095,6 +2296,7 @@ export function InstrumentApp() {
       if (orbiting) return;
       orbiting = true;
       homing = false;
+      activePattern = "steady";
       heldSpin.vy = spin.vy;
       heldSpin.vp = spin.vp;
       spin.vy = 0;
@@ -2240,23 +2442,26 @@ export function InstrumentApp() {
         slotRef.current = hit;
         setSlot(hit);
         clearHold();
-        const index = hit;
-        holdTimer = window.setTimeout(() => {
-          holdTimer = null;
-          const menuWidth = parked[index] ? 296 : 256;
-          const x = Math.min(window.innerWidth - menuWidth, Math.max(12, holdAt.x - menuWidth / 2));
-          const y = Math.min(window.innerHeight - 96, Math.max(64, holdAt.y - 68));
-          const open = () => setVoiceMenu({ index, x, y });
-          try {
-            flushSync(open);
-          } catch {
-            open();
-          }
-          held = null;
-          extracting = false;
-          dragLocal = null;
-          cavity?.release();
-        }, 420);
+        if (!chromeHiddenRef.current) {
+          const index = hit;
+          holdTimer = window.setTimeout(() => {
+            holdTimer = null;
+            if (chromeHiddenRef.current) return;
+            const menuWidth = parked[index] ? 296 : 256;
+            const x = Math.min(window.innerWidth - menuWidth, Math.max(12, holdAt.x - menuWidth / 2));
+            const y = Math.min(window.innerHeight - 96, Math.max(64, holdAt.y - 68));
+            const open = () => setVoiceMenu({ index, x, y });
+            try {
+              flushSync(open);
+            } catch {
+              open();
+            }
+            held = null;
+            extracting = false;
+            dragLocal = null;
+            cavity?.release();
+          }, 420);
+        }
         return;
       }
       const skin = view?.shellLocal(event.clientX, event.clientY) ?? null;
@@ -2277,6 +2482,7 @@ export function InstrumentApp() {
         view?.setLift(lift);
         if (step.zoom && !holdAt.onPad) {
           zoomTarget = null;
+          presetZoomRatio = null;
           view?.zoomBy(step.zoom * 1.15);
         }
         if (step.twist) {
@@ -2352,6 +2558,7 @@ export function InstrumentApp() {
       } else if (held === null && isTap && !holdAt.onPad && view) {
         if (now - lastTap.t < 290 && Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 28) {
           const fit = view.fitDistance(home);
+          presetZoomRatio = null;
           zoomTarget = view.distance() < fit * 0.72 ? fit : Math.max(view.nearDistance() + 1.6, fit * 0.42);
           lastTap = { x: 0, y: 0, t: 0 };
         } else {
@@ -2422,6 +2629,7 @@ export function InstrumentApp() {
       if (event.deltaMode === 1) dy *= 40;
       else if (event.deltaMode === 2) dy *= window.innerHeight || 800;
       zoomTarget = null;
+      presetZoomRatio = null;
       view?.zoomBy(-dy * 0.00125);
     };
 
@@ -2781,7 +2989,7 @@ export function InstrumentApp() {
   };
 
   const renderTopChrome = (isPad: boolean) => (
-    <header data-dock className="chrome-header">
+    <header data-dock aria-hidden={chromeHidden || undefined} className="chrome-header">
       <div className="chrome-bar" data-testid="top-bar">
         <div className="chrome-left">
           <NeonKey id="info" label="About & controls" hue="violet" extraClass="top-btn" onClick={() => setInfoOpen(true)}>
@@ -3261,12 +3469,76 @@ export function InstrumentApp() {
 
   const controlling = role === "hand" && driving && linked;
   const showHandCard = (role === "hand" || role === "ear") && !linked && (linkPhase === "connecting" || Boolean(linkError));
+  const popularRanked = rankedPopularPresets(presetCounts);
+  const topPopular = popularRanked.slice(0, 3);
+  const extraPopular = popularRanked.slice(3, 8);
+  const visiblePresets = presetTier === "all" ? PRESETS : PRESETS.filter((p) => p.tier === presetTier);
+
+  const renderPresetCard = (preset: TorusPreset, opts: { rank?: number; testId?: string; featured?: boolean } = {}) => {
+    const isActive = activePresetId === preset.id;
+    const pinnedCount = preset.probes.filter((p) => p.pinned).length;
+    const numStr = String(preset.number).padStart(2, "0");
+    return (
+      <button
+        key={opts.featured ? `pop-${preset.id}` : preset.id}
+        type="button"
+        data-testid={opts.testId ?? `preset-${preset.id}`}
+        data-preset-id={preset.id}
+        data-active={isActive ? "true" : "false"}
+        onClick={() => window.__torus?.applyPreset?.(preset.id)}
+        className={
+          "preset-card" +
+          (opts.featured ? " is-featured" : "") +
+          (isActive ? " is-active" : "")
+        }
+      >
+        <div className="preset-card-top">
+          <div className="preset-card-title-wrap">
+            {opts.rank !== undefined ? (
+              <span className="preset-rank">#{opts.rank}</span>
+            ) : (
+              <span className="preset-num">{numStr}</span>
+            )}
+            <span className="preset-name">{preset.name}</span>
+            {isActive ? <span className="preset-playing">Active</span> : null}
+          </div>
+          <span className="preset-dots" aria-hidden="true">
+            {preset.probes.slice(0, 9).map((p, idx) => (
+              <span
+                key={idx}
+                className={"preset-dot" + (p.pinned ? " is-pin" : "") + (p.on === false ? " is-standby" : "")}
+                style={{ backgroundColor: instrumentHex(p.instrument) }}
+              />
+            ))}
+          </span>
+        </div>
+        <p className="preset-tagline">{preset.tagline}</p>
+        <p className="preset-desc">{preset.description}</p>
+        <div className="preset-tags">
+          {opts.rank !== undefined ? <span className="preset-tag is-num">#{numStr}</span> : null}
+          {preset.tags.map((tag) => (
+            <span
+              key={tag}
+              className={
+                "preset-tag" +
+                (tag.includes("Pinned") && pinnedCount > 0 ? " is-pin" : "") +
+                (tag.includes("3D") ? " is-spatial" : "")
+              }
+            >
+              {tag}
+            </span>
+          ))}
+        </div>
+      </button>
+    );
+  };
 
   return (
     <main
       data-fullscreen={fsOn ? "on" : "off"}
       data-dock-side="split"
       data-orientation={orientation}
+      data-chrome-hidden={chromeHidden ? "true" : "false"}
       data-role={role}
       data-link={linkPhase}
       data-gyro={gyroState}
@@ -3282,6 +3554,15 @@ export function InstrumentApp() {
       />
 
       {renderTopChrome(controlling)}
+
+      <div
+        data-testid="landscape-toast"
+        role="status"
+        aria-live="polite"
+        className={"landscape-toast" + (landscapeHint ? " is-show" : "")}
+      >
+        Rotate upright for menu
+      </div>
 
       {controlling ? null : (
         <div className="pointer-events-none absolute top-1/2 right-2 z-10 flex -translate-y-1/2 flex-col gap-1" aria-hidden="true">
@@ -3314,7 +3595,7 @@ export function InstrumentApp() {
               </p>
             </div>
 
-            <div className="hand-controls">
+            <div aria-hidden={chromeHidden || undefined} className="hand-controls">
               <div className="shape-meta-rows">
                 {renderObjectRow()}
                 {renderSizeVolRow()}
@@ -3337,7 +3618,7 @@ export function InstrumentApp() {
             className="note-readout pointer-events-none absolute inset-x-14 z-10 truncate text-center font-display text-2xl font-semibold tracking-wide sm:text-3xl"
           />
 
-          <div className="zoom-rail" data-dock role="group" aria-label="Zoom">
+          <div className="zoom-rail" data-dock aria-hidden={chromeHidden || undefined} role="group" aria-label="Zoom">
             <button
               type="button"
               data-testid="zoom-out"
@@ -3360,7 +3641,7 @@ export function InstrumentApp() {
             </button>
           </div>
 
-          <footer data-dock className="chrome-bottom">
+          <footer data-dock aria-hidden={chromeHidden || undefined} className="chrome-bottom">
             {booted && specs.length === 0 && !showHandCard ? (
               <p data-testid="stage-hint" className="stage-hint">
                 {handheld
@@ -3694,295 +3975,441 @@ export function InstrumentApp() {
           <article
             role="dialog"
             aria-label="About Torus"
-            className="max-h-[86dvh] w-full overflow-y-auto rounded-t-3xl border border-gold/35 bg-ink-2 px-6 py-6 text-bone sm:max-w-lg sm:rounded-3xl"
+            className="info-sheet flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-3xl border border-gold/35 bg-ink-2 text-bone sm:max-w-xl sm:rounded-3xl"
             style={{ touchAction: "pan-y" }}
             onClick={(event) => event.stopPropagation()}
           >
-            <div className="flex items-start justify-between gap-4">
-              <h1 className="font-display text-4xl leading-none font-semibold text-gold">Torus</h1>
-              <button
-                type="button"
-                aria-label="Close"
-                onClick={() => setInfoOpen(false)}
-                className="flex size-11 items-center justify-center rounded-full border border-bone/25 text-bone"
-              >
-                <Xero name="cross-mark" />
-              </button>
-            </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <a
-                data-testid="info-github-link"
-                href="https://github.com/maximusmaximus/music-torus-instrument"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-gold/70 bg-gold/10 px-3.5 text-xs font-semibold tracking-[0.06em] text-gold uppercase transition hover:bg-gold hover:text-ink"
-              >
-                <GitHubIcon />
-                <span>GitHub repo</span>
-              </a>
-              <a
-                href="https://github.com/maximusmaximus/music-torus-instrument#readme"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone uppercase transition hover:border-gold/70 hover:text-gold"
-              >
-                README &amp; Guide
-              </a>
-              <a
-                href="https://github.com/maximusmaximus/music-torus-instrument/issues"
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone-dim uppercase transition hover:border-gold/70 hover:text-gold"
-              >
-                Issues
-              </a>
-            </div>
-            <div className="mt-5 space-y-5 text-sm leading-relaxed text-bone-dim">
-              {controlling ? null : (
-                <section
-                  data-testid="info-spatial-section"
-                  className="rounded-2xl border border-violet/45 bg-ink-2/90 p-3.5 shadow-[inset_0_0_16px_rgba(192,132,252,0.12)]"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="font-display text-base font-semibold tracking-wide text-bone">
-                      Spatial Audio
-                    </h2>
-                    <span className="text-[11px] font-semibold tracking-[0.12em] text-violet uppercase">
-                      {spatial === "off"
-                        ? compactSpeaker
-                          ? "Phone speaker"
-                          : "Dry centered"
-                        : compactSpeaker
-                          ? "Earbuds · HRTF"
-                          : "Binaural · HRTF"}
-                    </span>
-                  </div>
-                  <div
-                    role="radiogroup"
-                    aria-label="Spatial audio mode"
-                    className="mt-2.5 grid grid-cols-3 gap-2"
-                  >
-                    {(
-                      [
-                        { mode: "off", title: "Off", sub: compactSpeaker ? "Speaker" : "Dry" },
-                        { mode: "wide", title: "3D Wide", sub: "Stage" },
-                        { mode: "inside", title: "3D Inside", sub: "360° Ring" },
-                      ] as const
-                    ).map((opt) => {
-                      const active = spatial === opt.mode;
-                      const activeCls =
-                        opt.mode === "inside"
-                          ? "border-magenta bg-magenta/22 text-bone shadow-[0_0_16px_rgba(255,43,214,0.48)]"
-                          : opt.mode === "wide"
-                            ? "border-violet bg-violet/24 text-bone shadow-[0_0_14px_rgba(192,132,252,0.45)]"
-                            : "border-cyan bg-cyan/18 text-bone shadow-[0_0_12px_rgba(61,255,242,0.35)]";
-                      return (
-                        <button
-                          key={opt.mode}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          data-testid={`info-spatial-${opt.mode}`}
-                          onClick={() => selectSpatial(opt.mode)}
-                          className={
-                            "flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl border px-2 py-2 text-center transition " +
-                            (active
-                              ? activeCls
-                              : "border-bone/18 bg-ink/70 text-bone-dim hover:border-bone/40 hover:text-bone")
-                          }
-                        >
-                          <SpatialIcon mode={opt.mode} />
-                          <span className="text-xs font-bold tracking-[0.05em] uppercase">{opt.title}</span>
-                          <span className="text-[10px] leading-none opacity-80">{opt.sub}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <p className="mt-2.5 text-xs leading-snug text-bone-dim">
-                    {compactSpeaker
-                      ? "Off uses loud phone-speaker tuning. Switch to 3D Wide or 3D Inside with earbuds or headphones for full-range bass (28 Hz), binaural HRTF orbit, zoom depth, and glass-hall reverb."
-                      : "Binaural HRTF widens the soundfield with zoom-linked depth and glass-hall reverb. For sharpest 3D Inside placement on earbuds, use regular stereo rather than OS Spatialize Stereo."}
-                  </p>
-                </section>
-              )}
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Start</h2>
-                <p className="mt-1">
-                  Tap Sphere, Prism, or Cube along the bottom row to drop a shape from the top of the glass ring (up to nine). Sound starts automatically and follows each shape across the triangles. Tap any voice before dropping a shape to hear a short preview note.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Portrait, Tilt & Physics</h2>
-                <p className="mt-1">
-                  In portrait mode on a phone, the ring opens standing vertical and sized to fit inside the screen with no pairing required. Shapes are rigid bodies simulated inside the hollow glass shell with Rapier. Tilting your phone shifts real 3D gravity across the tube—left, right, forward, or upside down—and gently tilts the glass. Use Tilt off / Tilt on right under the top bar to toggle motion, and Recenter beside it to refit the ring and recalibrate your holding angle.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Thumbs & Zoom</h2>
-                <p className="mt-1">
-                  Drag anywhere on the screen with one finger or thumb to spin the torus; flick to keep it coasting, and tap the lock button to hold its speed. Use two fingers to pinch-zoom in and out, slide vertically, or twist to roll. You can also zoom one-handed with the + and − buttons (tap or hold), double-tap the background to jump between close-up and fit view, or use the scroll wheel / keyboard (+, −, 0, arrow keys).
-                </p>
-                <p className="mt-2">
-                  Drag a shape onto a triangle and release to pin that note in place. Tap a pinned shape (or tap Drop) to release it back to gravity. Hold a shape for quick voice/remove options, drag it past the ring, or tap × in the bottom strip to remove it.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Voices & Grid</h2>
-                <p className="mt-1">
-                  Choose from 15 colored voices along the scrollable voice strip: Glass, Mallet, Air, Bell, String, Organ, Synth, Bass, Harp, Brass, Reed, Choir, Kalimba, Pad, and Pulse. Tap a numbered chip in the Select row (or tap a shape in the ring) to select it without changing its voice, then tap any voice to assign it immediately. Tap the selected chip again to mute or wake it. Size and Vol sit side by side right above the voice strip (or press and hold a chip for a fine vertical fader). Use the △ slider (4–36) for triangle density and 1 / 2 / 3 for a single note, minor third, or minor triad.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Pairing Screens</h2>
-                <p className="mt-1">
-                  A desktop opens with a four-character code beside the i button (or pick “Show a code on this screen” inside the link dialog). Scan the QR code, share the link with Copy link, or enter the code on a phone—on Wi-Fi or cellular—to steer silently via cloud WebSocket relay (upgrading to a verified direct peer link when available) while keeping sound on the host screen. On a phone alone, Torus stays fully standalone and never requires a connection.
-                </p>
-              </section>
-              <section>
-                <h2 className="font-display text-xl font-semibold text-gold">Credits</h2>
-                <p className="mt-1">
-                  Open source on{" "}
+            <div className="info-sheet-head">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <h1 className="font-display text-3xl leading-none font-semibold text-gold sm:text-4xl">Torus</h1>
                   <a
-                    className="text-gold underline"
+                    data-testid="info-github-link"
                     href="https://github.com/maximusmaximus/music-torus-instrument"
                     target="_blank"
                     rel="noreferrer"
+                    aria-label="GitHub repository"
+                    title="GitHub repository"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-gold/55 bg-gold/10 px-3 text-[11px] font-semibold tracking-[0.06em] text-gold uppercase transition hover:bg-gold hover:text-ink"
                   >
-                    GitHub
+                    <GitHubIcon />
+                    <span>GitHub</span>
                   </a>
-                  . Musical tiling from Áureo Puerta Carreño’s{" "}
-                  <a
-                    className="text-gold underline"
-                    href="https://doi.org/10.5281/zenodo.24096984"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    preprint
-                  </a>
-                  . Physics by{" "}
-                  <a
-                    className="text-gold underline"
-                    href="https://github.com/dimforge/rapier"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Rapier
-                  </a>
-                  . Icons by{" "}
-                  <a
-                    className="text-gold underline"
-                    href="https://github.com/maximusmaximus/xeroemoji"
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Xero Emoji
-                  </a>
-                  .
-                </p>
-              </section>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setInfoOpen(false)}
+                  className="flex size-10 items-center justify-center rounded-full border border-bone/25 text-bone transition hover:border-gold/70"
+                >
+                  <Xero name="cross-mark" />
+                </button>
+              </div>
+              <div role="tablist" aria-label="Info menu" className="info-tabs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoTab === "presets"}
+                  data-testid="info-tab-presets"
+                  onClick={() => setInfoTab("presets")}
+                  className={"info-tab" + (infoTab === "presets" ? " is-active" : "")}
+                >
+                  <span>Presets</span>
+                  <span className="info-tab-count">{PRESETS.length}</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={infoTab === "guide"}
+                  aria-label="Settings and Guide"
+                  data-testid="info-tab-guide"
+                  onClick={() => setInfoTab("guide")}
+                  className={"info-tab" + (infoTab === "guide" ? " is-active" : "")}
+                >
+                  <span>Settings</span>
+                  {!controlling ? (
+                    <span className="info-tab-pill">
+                      {spatial === "off" ? (compactSpeaker ? "Speaker" : "Dry") : spatial === "inside" ? "3D In" : "3D"}
+                    </span>
+                  ) : null}
+                </button>
+              </div>
             </div>
 
-            {role === "stage" ? (
-              <p className="mt-5 text-sm text-gold">
-                This screen’s code is <strong className="tracking-[0.2em]">{code}</strong>.{" "}
-                {signalWarn ? <span className="text-amber">{signalWarn}</span> : "One phone controls it."}
-              </p>
-            ) : (
-              <form
-                className="mt-5 flex flex-wrap gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const field = event.currentTarget.querySelector("input");
-                  join(field instanceof HTMLInputElement ? field.value : draft);
-                }}
-              >
-                <input
-                  data-testid="pair-code"
-                  value={draft}
-                  onChange={(event) => {
-                    setLinkError("");
-                    setDraft(normalizePairCode(event.target.value));
-                  }}
-                  maxLength={4}
-                  autoCapitalize="characters"
-                  placeholder="ABCD"
-                  aria-label="Pairing code"
-                  className="h-12 w-28 rounded-2xl border border-bone/25 bg-ink px-3 text-center font-semibold tracking-[0.28em] text-bone uppercase"
-                />
-                <button type="submit" className="h-12 rounded-full bg-ice px-5 text-sm font-semibold text-ink">
-                  Drive that screen
-                </button>
-                {linked ? (
-                  <button
-                    type="button"
-                    onClick={playSolo}
-                    className="h-12 rounded-full border border-amber/70 px-4 text-xs font-semibold tracking-[0.1em] text-amber uppercase"
-                  >
-                    Play solo
-                  </button>
-                ) : null}
-              </form>
-            )}
-            {linkError ? <p className="mt-2 text-xs text-amber">{linkError}</p> : null}
+            <div className="info-sheet-body">
+              {infoTab === "presets" ? (
+                <div data-testid="info-presets-panel" className="space-y-5">
+                  <section data-testid="presets-popular" className="popular-box">
+                    <div className="popular-head">
+                      <div>
+                        <h2 className="popular-title">
+                          <span aria-hidden="true">★</span> Most Popular
+                        </h2>
+                        <p className="popular-sub">Top 3 picks — tap any to crossfade in</p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="presets-more-popular"
+                        aria-expanded={morePopular}
+                        onClick={() => setMorePopular((prev) => !prev)}
+                        className={"more-pop-btn" + (morePopular ? " is-open" : "")}
+                      >
+                        {morePopular ? "Fewer" : "More popular"}
+                      </button>
+                    </div>
+                    <div className="preset-list">
+                      {topPopular.map((preset, idx) =>
+                        renderPresetCard(preset, {
+                          rank: idx + 1,
+                          testId: `popular-preset-${idx}`,
+                          featured: true,
+                        }),
+                      )}
+                    </div>
+                    {morePopular ? (
+                      <div data-testid="presets-more-popular-list" className="more-popular-shelf">
+                        <p className="more-popular-label">More popular favorites (#4–#8)</p>
+                        <div className="preset-list">
+                          {extraPopular.map((preset, idx) =>
+                            renderPresetCard(preset, {
+                              rank: idx + 4,
+                              testId: `popular-preset-${idx + 3}`,
+                              featured: true,
+                            }),
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </section>
 
-            <ul className="mt-6 flex flex-wrap gap-x-4 gap-y-2 text-sm">
-              <li>
-                <a
-                  className="font-medium text-gold underline"
-                  href="https://github.com/maximusmaximus/music-torus-instrument"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  GitHub repository
-                </a>
-              </li>
-              <li>
-                <a
-                  className="text-gold underline"
-                  href="https://github.com/maximusmaximus/music-torus-instrument/releases"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Releases
-                </a>
-              </li>
-              <li>
-                <a
-                  className="text-gold underline"
-                  href="https://github.com/maximusmaximus/secret-pattern-music"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Pattern repo
-                </a>
-              </li>
-              <li>
-                <a
-                  className="text-gold underline"
-                  href="https://doi.org/10.5281/zenodo.24096984"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Research paper
-                </a>
-              </li>
-              <li>
-                <a
-                  className="text-gold underline"
-                  href="https://thesecretpatternofmusic.com"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  thesecretpatternofmusic.com
-                </a>
-              </li>
-            </ul>
-            <p className="mt-6 font-display text-lg text-bone">
-              Made in SF with ❤️ by{" "}
-              <a className="text-gold underline" href="https://maxi.grok.me" target="_blank" rel="noreferrer">
-                maxi.grok.me
-              </a>
-            </p>
+                  <section data-testid="presets-catalog" className="space-y-3">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h2 className="font-display text-lg font-semibold text-gold">All 20 Presets</h2>
+                      <span className="text-[11px] font-semibold tracking-[0.08em] text-bone-dim uppercase">
+                        01 Pure → 20 Master
+                      </span>
+                    </div>
+                    <div role="group" aria-label="Filter presets by tier" className="tier-pills">
+                      <button
+                        type="button"
+                        data-testid="preset-tier-all"
+                        aria-pressed={presetTier === "all"}
+                        onClick={() => setPresetTier("all")}
+                        className={"tier-pill" + (presetTier === "all" ? " is-active" : "")}
+                      >
+                        All 20
+                      </button>
+                      {PRESET_TIERS.map((tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          data-testid={`preset-tier-${tier}`}
+                          aria-pressed={presetTier === tier}
+                          onClick={() => setPresetTier(tier)}
+                          className={"tier-pill" + (presetTier === tier ? " is-active" : "")}
+                        >
+                          {PRESET_TIER_LABELS[tier]}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="preset-list">
+                      {visiblePresets.map((preset) => renderPresetCard(preset))}
+                    </div>
+                  </section>
+
+                  {!controlling ? (
+                    <div className="preset-audio-shortcut">
+                      <span className="text-xs text-bone-dim">
+                        Spatial Audio:{" "}
+                        <strong className="text-bone">
+                          {spatial === "off"
+                            ? compactSpeaker
+                              ? "Off (Phone speaker)"
+                              : "Off (Dry)"
+                            : spatial === "inside"
+                              ? "3D Inside"
+                              : "3D Wide"}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setInfoTab("guide")}
+                        className="text-xs font-semibold tracking-[0.06em] text-violet uppercase underline"
+                      >
+                        Audio &amp; Guide →
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <div data-testid="info-guide-panel" className="space-y-5 text-sm leading-relaxed text-bone-dim">
+                  {controlling ? null : (
+                    <section
+                      data-testid="info-spatial-section"
+                      className="rounded-2xl border border-violet/45 bg-ink-2/90 p-3.5 shadow-[inset_0_0_16px_rgba(192,132,252,0.12)]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <h2 className="font-display text-base font-semibold tracking-wide text-bone">
+                          Spatial Audio
+                        </h2>
+                        <span className="text-[11px] font-semibold tracking-[0.12em] text-violet uppercase">
+                          {spatial === "off"
+                            ? compactSpeaker
+                              ? "Phone speaker"
+                              : "Dry centered"
+                            : compactSpeaker
+                              ? "Earbuds · HRTF"
+                              : "Binaural · HRTF"}
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Spatial audio mode"
+                        className="mt-2.5 grid grid-cols-3 gap-2"
+                      >
+                        {(
+                          [
+                            { mode: "off", title: "Off", sub: compactSpeaker ? "Speaker" : "Dry" },
+                            { mode: "wide", title: "3D Wide", sub: "Stage" },
+                            { mode: "inside", title: "3D Inside", sub: "360° Ring" },
+                          ] as const
+                        ).map((opt) => {
+                          const active = spatial === opt.mode;
+                          const activeCls =
+                            opt.mode === "inside"
+                              ? "border-magenta bg-magenta/22 text-bone shadow-[0_0_16px_rgba(255,43,214,0.48)]"
+                              : opt.mode === "wide"
+                                ? "border-violet bg-violet/24 text-bone shadow-[0_0_14px_rgba(192,132,252,0.45)]"
+                                : "border-cyan bg-cyan/18 text-bone shadow-[0_0_12px_rgba(61,255,242,0.35)]";
+                          return (
+                            <button
+                              key={opt.mode}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              data-testid={`info-spatial-${opt.mode}`}
+                              onClick={() => selectSpatial(opt.mode)}
+                              className={
+                                "flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl border px-2 py-2 text-center transition " +
+                                (active
+                                  ? activeCls
+                                  : "border-bone/18 bg-ink/70 text-bone-dim hover:border-bone/40 hover:text-bone")
+                              }
+                            >
+                              <SpatialIcon mode={opt.mode} />
+                              <span className="text-xs font-bold tracking-[0.05em] uppercase">{opt.title}</span>
+                              <span className="text-[10px] leading-none opacity-80">{opt.sub}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="mt-2.5 text-xs leading-snug text-bone-dim">
+                        {compactSpeaker
+                          ? "Off uses loud phone-speaker tuning. Switch to 3D Wide or 3D Inside with earbuds or headphones for full-range bass (28 Hz), binaural HRTF orbit, zoom depth, and glass-hall reverb."
+                          : "Binaural HRTF widens the soundfield with zoom-linked depth and glass-hall reverb. For sharpest 3D Inside placement on earbuds, use regular stereo rather than OS Spatialize Stereo."}
+                      </p>
+                    </section>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href="https://github.com/maximusmaximus/music-torus-instrument#readme"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone uppercase transition hover:border-gold/70 hover:text-gold"
+                    >
+                      README &amp; Guide
+                    </a>
+                    <a
+                      href="https://github.com/maximusmaximus/music-torus-instrument/issues"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex h-9 items-center rounded-full border border-bone/25 px-3.5 text-xs font-semibold tracking-[0.06em] text-bone-dim uppercase transition hover:border-gold/70 hover:text-gold"
+                    >
+                      Issues
+                    </a>
+                  </div>
+
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Start &amp; Presets</h2>
+                    <p className="mt-1">
+                      Open the Presets tab anytime to crossfade into 20 progressive starting scenes—from a single rolling crystal orb to nine-voice 3D spatial symphonies with pinned chords and choreographed spin patterns. Or tap Sphere, Prism, or Cube along the bottom row to build your own setup from scratch.
+                    </p>
+                  </section>
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Portrait, Landscape &amp; Tilt</h2>
+                    <p className="mt-1">
+                      In portrait mode on a phone, the ring opens standing vertical with full menus. Tilt your phone sideways to landscape to automatically hide the buttons and perform full-screen with your current setup—then rotate back upright whenever you want the menu items back. Tilting shifts real 3D Rapier gravity across the hollow glass tube.
+                    </p>
+                  </section>
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Thumbs &amp; Zoom</h2>
+                    <p className="mt-1">
+                      Drag anywhere on the screen with one finger or thumb to spin the torus; flick to keep it coasting, and tap the lock button to hold its speed. Use two fingers to pinch-zoom in and out, slide vertically, or twist to roll. You can also zoom one-handed with the + and − buttons (tap or hold), double-tap the background to jump between close-up and fit view, or use the scroll wheel / keyboard (+, −, 0, arrow keys).
+                    </p>
+                    <p className="mt-2">
+                      Drag a shape onto a triangle and release to pin that note in place. Tap a pinned shape (or tap Drop) to release it back to gravity. Hold a shape for quick voice/remove options, drag it past the ring, or tap × in the bottom strip to remove it.
+                    </p>
+                  </section>
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Voices &amp; Grid</h2>
+                    <p className="mt-1">
+                      Choose from 15 colored voices along the scrollable voice strip: Glass, Mallet, Air, Bell, String, Organ, Synth, Bass, Harp, Brass, Reed, Choir, Kalimba, Pad, and Pulse. Tap a numbered chip in the Select row (or tap a shape in the ring) to select it without changing its voice, then tap any voice to assign it immediately. Tap the selected chip again to mute or wake it. Size and Vol sit side by side right above the voice strip (or press and hold a chip for a fine vertical fader). Use the △ slider (4–36) for triangle density and 1 / 2 / 3 for a single note, minor third, or minor triad.
+                    </p>
+                  </section>
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Pairing Screens</h2>
+                    <p className="mt-1">
+                      A desktop opens with a four-character code beside the i button (or pick “Show a code on this screen” inside the link dialog). Scan the QR code, share the link with Copy link, or enter the code on a phone—on Wi-Fi or cellular—to steer silently via cloud WebSocket relay (upgrading to a verified direct peer link when available) while keeping sound on the host screen. On a phone alone, Torus stays fully standalone and never requires a connection.
+                    </p>
+                  </section>
+                  <section>
+                    <h2 className="font-display text-xl font-semibold text-gold">Credits</h2>
+                    <p className="mt-1">
+                      Open source on{" "}
+                      <a
+                        className="text-gold underline"
+                        href="https://github.com/maximusmaximus/music-torus-instrument"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        GitHub
+                      </a>
+                      . Musical tiling from Áureo Puerta Carreño’s{" "}
+                      <a
+                        className="text-gold underline"
+                        href="https://doi.org/10.5281/zenodo.24096984"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        preprint
+                      </a>
+                      . Physics by{" "}
+                      <a
+                        className="text-gold underline"
+                        href="https://github.com/dimforge/rapier"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Rapier
+                      </a>
+                      . Icons by{" "}
+                      <a
+                        className="text-gold underline"
+                        href="https://github.com/maximusmaximus/xeroemoji"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Xero Emoji
+                      </a>
+                      .
+                    </p>
+                  </section>
+
+                  {role === "stage" ? (
+                    <p className="text-sm text-gold">
+                      This screen’s code is <strong className="tracking-[0.2em]">{code}</strong>.{" "}
+                      {signalWarn ? <span className="text-amber">{signalWarn}</span> : "One phone controls it."}
+                    </p>
+                  ) : (
+                    <form
+                      className="flex flex-wrap gap-2"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const field = event.currentTarget.querySelector("input");
+                        join(field instanceof HTMLInputElement ? field.value : draft);
+                      }}
+                    >
+                      <input
+                        data-testid="pair-code"
+                        value={draft}
+                        onChange={(event) => {
+                          setLinkError("");
+                          setDraft(normalizePairCode(event.target.value));
+                        }}
+                        maxLength={4}
+                        autoCapitalize="characters"
+                        placeholder="ABCD"
+                        aria-label="Pairing code"
+                        className="h-12 w-28 rounded-2xl border border-bone/25 bg-ink px-3 text-center font-semibold tracking-[0.28em] text-bone uppercase"
+                      />
+                      <button type="submit" className="h-12 rounded-full bg-ice px-5 text-sm font-semibold text-ink">
+                        Drive that screen
+                      </button>
+                      {linked ? (
+                        <button
+                          type="button"
+                          onClick={playSolo}
+                          className="h-12 rounded-full border border-amber/70 px-4 text-xs font-semibold tracking-[0.1em] text-amber uppercase"
+                        >
+                          Play solo
+                        </button>
+                      ) : null}
+                    </form>
+                  )}
+                  {linkError ? <p className="text-xs text-amber">{linkError}</p> : null}
+
+                  <ul className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                    <li>
+                      <a
+                        className="font-medium text-gold underline"
+                        href="https://github.com/maximusmaximus/music-torus-instrument"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        GitHub repository
+                      </a>
+                    </li>
+                    <li>
+                      <a
+                        className="text-gold underline"
+                        href="https://github.com/maximusmaximus/music-torus-instrument/releases"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Releases
+                      </a>
+                    </li>
+                    <li>
+                      <a
+                        className="text-gold underline"
+                        href="https://github.com/maximusmaximus/secret-pattern-music"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Pattern repo
+                      </a>
+                    </li>
+                    <li>
+                      <a
+                        className="text-gold underline"
+                        href="https://doi.org/10.5281/zenodo.24096984"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Research paper
+                      </a>
+                    </li>
+                    <li>
+                      <a
+                        className="text-gold underline"
+                        href="https://thesecretpatternofmusic.com"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        thesecretpatternofmusic.com
+                      </a>
+                    </li>
+                  </ul>
+                  <p className="font-display text-lg text-bone">
+                    Made in SF with ❤️ by{" "}
+                    <a className="text-gold underline" href="https://maxi.grok.me" target="_blank" rel="noreferrer">
+                      maxi.grok.me
+                    </a>
+                  </p>
+                </div>
+              )}
+            </div>
           </article>
         </div>
       ) : null}
