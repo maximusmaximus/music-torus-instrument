@@ -1,6 +1,6 @@
 # Music Torus Instrument
 
-A playable 3D neon glass musical torus powered by Web Audio and [Rapier](https://github.com/dimforge/rapier) physics. Drop glowing shapes inside the hollow ring, tilt your phone or spin the shell with your thumb, zoom right into the facets, or pair a phone as a wireless tilt-and-touch controller for a computer screen.
+A playable 3D neon glass musical torus powered by Web Audio and [Rapier](https://github.com/dimforge/rapier) physics. Drop glowing shapes inside the hollow ring, attach any of **15 distinct voices** to each shape independently, tilt your phone or spin the shell with your thumb, zoom right into the facets, or pair a phone over **Wi-Fi or cellular** as a wireless tilt-and-touch controller for another screen.
 
 [![Play Live on GitHub Pages](https://img.shields.io/badge/Play%20Live-GitHub%20Pages-3dfff2?style=for-the-badge&logo=githubpages&logoColor=05060a)](https://maximusmaximus.github.io/music-torus-instrument/)
 [![GitHub Repo](https://img.shields.io/badge/GitHub-music--torus--instrument-c084fc?style=for-the-badge&logo=github&logoColor=white)](https://github.com/maximusmaximus/music-torus-instrument)
@@ -19,20 +19,20 @@ A playable 3D neon glass musical torus powered by Web Audio and [Rapier](https:/
 
 ![Music Torus Instrument on desktop](docs/screenshots/desktop.png)
 
-### Mobile (Standalone Portrait, Physics, Zoom & Paired Controller)
+### Mobile (Standalone Portrait, Voices & Selection, Zoom & Paired Controller)
 
-| Vertical start (standalone) | Tilted gravity & voices | Macro pinch zoom | Paired phone controller |
+| Vertical start (standalone) | Selected shape, tilt & voices | Macro pinch zoom | Paired phone controller |
 | :---: | :---: | :---: | :---: |
-| ![Mobile portrait starting vertical](docs/screenshots/mobile-portrait.png) | ![Mobile portrait tilted with three shapes](docs/screenshots/mobile-tilted.png) | ![Mobile portrait zoomed closely into the torus](docs/screenshots/mobile-zoomed.png) | ![Paired phone touch controller pad](docs/screenshots/mobile-paired.png) |
+| ![Mobile portrait starting vertical](docs/screenshots/mobile-portrait.png) | ![Mobile portrait tilted with distinct selected voices](docs/screenshots/mobile-tilted.png) | ![Mobile portrait zoomed closely into the torus](docs/screenshots/mobile-zoomed.png) | ![Paired phone touch controller pad with centered LINKED toast](docs/screenshots/mobile-paired.png) |
 
 <details>
-<summary>More views (Vol/Size scroll controls &amp; phone landscape)</summary>
+<summary>More views (scrolled 15-voice strip &amp; phone landscape)</summary>
 
 <br />
 
-| Scrolled bottom strip (`Vol` &amp; `Size`) | Phone landscape (`844×390`) |
+| Scrolled 15-voice strip (bidirectional fade cues) | Phone landscape (`844×390`) |
 | :---: | :---: |
-| ![Scrolled mobile controls showing Vol and Size](docs/screenshots/mobile-controls.png) | ![Music Torus Instrument in mobile landscape](docs/screenshots/mobile-landscape.png) |
+| ![Scrolled mobile voice row with left and right fade gradients](docs/screenshots/mobile-controls.png) | ![Music Torus Instrument in mobile landscape](docs/screenshots/mobile-landscape.png) |
 
 </details>
 
@@ -43,45 +43,60 @@ A playable 3D neon glass musical torus powered by Web Audio and [Rapier](https:/
 ### Option 1 — Play directly on your phone (standalone)
 
 1. Open **https://maximusmaximus.github.io/music-torus-instrument/** on your phone (portrait or landscape — no pairing or account needed).
-2. Tap **Sphere**, **Prism**, or **Cube** in the bottom-right corner to drop up to **9** shapes from the top rim inside the glass. Audio unlocks automatically on your first tap.
-3. Tap **Use tilt** in the top bar if your browser prompts for gyroscope/motion permission (iOS Safari and modern mobile browsers).
-4. **Tilt your phone** in any direction to shift real 3D gravity inside the tube so shapes roll smoothly across the triangles. Tap the **crosshair (`◎`)** button anytime to recenter the ring and recalibrate your holding angle.
-5. **Drag anywhere** with one thumb to tumble and flick the glass — thumb spin works alongside tilt without snapping back. Tap the **lock** button in the top-right corner to freeze the current spin rate.
-6. **Zoom in or out** by pinching with two fingers, tapping/holding **`+`** and **`−`**, or double-tapping the background to jump between close-up and full-fit framing.
-7. Swipe the active bottom bar (or tap the amber **`›`** arrow) to reach **Vol** and **Size** controls for the selected shape.
+2. Tap any of the **15 voices** along the scrollable voice bar to audition a quick D4 preview chime and pre-pick a starting sound, or jump straight in by tapping **+ Sphere**, **+ Prism**, or **+ Cube** along the bottom row to drop up to **9** shapes inside the glass. Audio unlocks automatically on your first tap.
+3. Tap a **numbered shape pill** in the **Select** row — or tap a shape directly inside the 3D glass — to highlight it (marked with a bright white halo both in the bar and around the 3D object) without changing its current voice. Then tap any voice in the full-width voice row to attach that sound immediately. Tap the already-selected pill again to mute or wake that shape.
+4. Use **Size** (`−` / `+`) and **Vol** (`−` / `+`) right beside it on the same row to sculpt the selected object, and drag the full-width **triangle density slider** (`△4`–`△36`) beside the `1 / 2 / 3` chord buttons to change harmonic resolution.
+5. Tap **TILT OFF** directly beneath the top bar to enable gyroscope gravity (switches to **TILT ON** when active). Tilt your phone to shift real 3D gravity inside the tube, and tap **RECENTER** anytime to re-fit the ring and recalibrate your holding angle.
+6. **Drag anywhere** with one thumb to tumble and flick the glass — thumb spin blends cleanly with tilt without snapping back. Use the top-right **lock** icon to freeze spin speed and the **sound** emoji (`🔊` / `🔇`) next to it to mute.
+7. **Zoom in or out** by pinching with two fingers, tapping/holding the left-edge **`+`** and **`−`** rail, or double-tapping empty background space.
 
-### Option 2 — Pair a phone to control a computer
+### Option 2 — Pair a phone to control a computer (Wi-Fi or cellular)
 
-1. Open **https://maximusmaximus.github.io/music-torus-instrument/** on your computer. A 4-character pairing code appears in the top-left pill; click it to show a large **QR code**.
-2. Scan the QR code with your phone — or open the same URL on your phone, tap the **link** icon, enter the 4 characters, and tap **Steer that screen**.
-   - Touch devices can also host a room by choosing **Show a code on this screen** inside the link dialog.
-3. Once connected, your phone turns into a silent **tilt-and-touch controller** while the computer renders the ring and plays all spatial audio.
-   - Pairing on GitHub Pages uses a dedicated per-room Cloudflare Durable Object signaling Worker (`worker/index.ts`) supporting direct WebRTC data channels with automatic HTTP relay fallback when a mobile network blocks peer-to-peer UDP.
-   - Tap **Recenter** to re-zero tilt, or **Play solo** anytime to disconnect and return immediately to the standalone 3D torus on your phone.
-   - Open the headphone link beside the desktop code to join a room in **listen-only** mode.
+1. Open **https://maximusmaximus.github.io/music-torus-instrument/** on your computer. Tap the 4-character pairing code beside the **`i`** icon on the top left to show a large **QR code** and a one-tap **Copy link** button.
+2. Scan the QR code with your phone — or open the same URL on your phone (on Wi-Fi or cellular), tap the **link** icon next to **`i`**, enter the 4 characters, and tap **Steer that screen**.
+   - Touch devices can also host a room via **Show a code on this screen** inside the link dialog.
+3. Once connected, a glowing **LINKED** badge appears top-center between the link and lock buttons, and your phone becomes a silent **tilt-and-touch controller** while the host screen renders the ring and plays all spatial audio (if the host browser kept autoplay muted, tap the **Tap to enable sound** pill at the top of the host screen).
+   - Pairing on GitHub Pages runs through a per-room Cloudflare Durable Object using **WebSocket Hibernation** (`/api/ws`) with zero SQLite row writes, transparent **HTTP polling fallback** (`/api/rtc`) bridged bidirectionally with WebSocket peers, support for browsers/WebViews without `RTCPeerConnection`, and opportunistic upgrade to a **ping/pong-verified direct WebRTC DataChannel** that drops cleanly back to cloud relay during Wi-Fi ↔ cellular switches.
+   - Locking your phone or briefly switching apps automatically reconnects you to the same room code when you return.
+   - Tap **RECENTER** to re-zero tilt, or **PLAY SOLO** right beside **TILT ON / OFF** to disconnect and return to standalone 3D mode.
+   - Desktop also includes a headphone icon beside the code pill to open a **listen-only** tab.
 
 ---
 
 ## Controls Reference
 
+### Top Bar & Sub-Bar
+
+| Location | Control | Action |
+| --- | --- | --- |
+| Top-left | **`i`** | About, quick help & GitHub links |
+| Top-left | **Link** / **4-letter code** | Join a room or show the host QR code & **Copy link** button |
+| Top-center | **LINKED** toast | Live connection indicator (plus room code and `Direct` / `Relay` mode on controllers) |
+| Top-right | **Lock** (`🔓` / `🔒`) | Freeze or release the current torus spin velocity |
+| Top-right | **Sound** (`🔊` / `🔇`) | Mute or unmute audio (also mutes the paired host screen when controlling remotely) |
+| Top-right (desktop) | **Fullscreen** | Enter or exit fullscreen |
+| Second row | **RECENTER** | Fit the ring to the viewport and recalibrate neutral tilt angle |
+| Second row | **TILT OFF** / **TILT ON** | Toggle gyroscope tilt gravity (with **PLAY SOLO** alongside while controlling remotely) |
+
 ### Mobile & Touch
 
 | Action | Gesture / Control |
 | --- | --- |
-| Drop a shape inside | Tap **+ Sphere**, **+ Prism**, or **+ Cube** (bottom-right) |
+| Audition a voice (0 shapes) | Tap any button in the full-width 15-voice strip |
+| Drop a shape inside | Tap **+ Sphere**, **+ Prism**, or **+ Cube** along the bottom row |
+| Select an existing shape | Tap its numbered chip in the **Select** row or tap it directly in the 3D glass |
+| Mute / wake selected shape | Tap its already-selected chip in the **Select** row |
+| Change selected shape's sound | Swipe the full-width 15-voice row (edge fades & **`‹` / `›`** cues show more voices) and tap a voice |
+| Adjust size & volume | Use **Size** (`−` / `+`) and **Vol** (`−` / `+`) side-by-side on the same row |
+| Adjust triangle density & chords | Drag the full-width **`△4`–`△36`** slider or tap **`1`**, **`2`**, **`3`** |
 | Spin & flick the torus | Drag anywhere with one finger or thumb |
-| Zoom in / out | Pinch with two fingers, tap/hold **`+` / `−`**, or double-tap empty background |
+| Zoom in / out | Pinch with two fingers, tap/hold left-edge **`+` / `−`**, or double-tap empty background |
 | Lift torus up / down | Drag vertically with two fingers |
 | Roll torus on screen | Twist clockwise / counter-clockwise with two fingers |
-| Enable / toggle tilt gravity | Tap **Use tilt** / **Tilt** pill (top bar) |
-| Recenter view & neutral tilt | Tap the crosshair **`◎`** button |
-| Pin a note in place | Drag a shape onto a triangle and release |
-| Release a pinned shape | Tap the pinned shape once, or tap **Drop** in the bottom strip |
+| Pin / release a note in place | Drag a shape onto a triangle to pin; tap it once or tap **Drop** to release |
 | Quick voice / drop / remove menu | Press and hold a shape inside the glass |
-| Fine volume slider | Press and hold a shape chip or voice button |
+| Fine vertical volume slider | Press and hold a shape chip or voice button |
 | Remove a shape | Tap **`×`**, drag the shape past the outer rim, or drag its chip off the row |
-| Lock spin speed / Mute / Fullscreen | Top-right corner buttons |
-| About, help & GitHub links | Tap the **`i`** icon (top-left) |
 
 ### Desktop (Mouse & Keyboard)
 
@@ -98,17 +113,27 @@ A playable 3D neon glass musical torus powered by Web Audio and [Rapier](https:/
 
 ---
 
-## Five Voices & Harmony
+## Fifteen Voices & Harmony
 
-Pick a voice before or after adding a shape — each voice shares its neon hue between the button and the 3D shape inside the glass:
+Tap a voice before placing a shape to hear a short D4 preview, or select any placed shape to switch its voice instantaneously — each voice shares its neon color between the button, the `Select` chip, and the 3D glass shape inside the ring:
 
 | Voice | Character | Default shape | Color |
 | --- | --- | --- | --- |
-| **Glass** | Singing bowl | Sphere | Cyan |
-| **Mallet** | Soft bar | Prism | Amber |
-| **Air** | Breath / flute | Cube | Lime |
-| **Bell** | Chime | — | Violet |
-| **String** | Bowed tone | — | Magenta |
+| **Glass** | Crystalline singing bowl | Sphere | Cyan (`#3dfff2`) |
+| **Mallet** | Warm wooden marimba bar | Prism | Amber (`#ffe14a`) |
+| **Air** | Soft breath / flute | Cube | Lime (`#d6ff3a`) |
+| **Bell** | Shimmering harmonic chime | — | Violet (`#c084fc`) |
+| **String** | Bowed detuned ensemble | — | Magenta (`#ff2bd6`) |
+| **Organ** | Drawbar pipe organ | — | Sky (`#60a5fa`) |
+| **Synth** | Warm detuned saw pad | — | Rose (`#fb7185`) |
+| **Bass** | Deep sub-octave tone | — | Emerald (`#34d399`) |
+| **Harp** | Bright plucked shimmer | — | Gold (`#fbbf24`) |
+| **Brass** | Bold resonant horn | — | Orange (`#f97316`) |
+| **Reed** | Hollow woody clarinet / oboe | — | Chartreuse (`#a3e635`) |
+| **Choir** | Ethereal vocal formant pad | — | Fuchsia (`#e879f9`) |
+| **Kalimba** | Sparkly thumb-piano tines | — | Teal (`#2dd4bf`) |
+| **Pad** | Wide blooming cosmic shimmer | — | Indigo (`#818cf8`) |
+| **Pulse** | Punchy retro square lead | — | Coral (`#f43f5e`) |
 
 - **Triangle density (`△4`–`△36`):** Rebuilds both the rendered glass shell and the Rapier trimesh cavity collider to match.
 - **Chord merge (`1` / `2` / `3`):** `1` plays the single triangle under each shape, `2` adds the minor third across the shared diagonal, and `3` completes the minor triad using the adjacent fifth column.
@@ -127,7 +152,7 @@ npm install
 npm run dev
 ```
 
-Vite starts on port `5173` bound to all interfaces (`host: true`) with an in-memory `/api/rtc` relay (`rtc-dev.ts`) active in both `dev` and `preview`, so you can open it on a computer and a phone on the same LAN immediately.
+Vite starts on port `5173` bound to all interfaces (`host: true`) with an in-memory `/api/rtc` relay (`rtc-dev.ts`) active in both `dev` and `preview` (which the browser client falls back to automatically when `/api/ws` is absent), so you can open it on a computer and a phone on the same LAN immediately.
 
 | Script | Description |
 | --- | --- |
@@ -145,15 +170,15 @@ Vite starts on port `5173` bound to all interfaces (`host: true`) with an in-mem
 
 | File / Folder | Purpose |
 | --- | --- |
-| `app.tsx`, `styles.css` | React UI, touch/gyro orchestration, pairing flow, and About/GitHub modal |
-| `view.ts` | Three.js glass torus renderer, auto-fit camera, exponential zoom, and picking |
+| `app.tsx`, `styles.css` | React UI, touch/gyro orchestration, unified top chrome, pairing flow, and About/GitHub modal |
+| `view.ts` | Three.js glass torus renderer, camera-facing selection ring, auto-fit camera, exponential zoom, and picking |
 | `motion.ts`, `cavity.ts` | Torus geometry, W3C screen-space gravity, top-rim spawning, and Rapier physics |
 | `gestures.ts`, `stage.ts` | Multi-touch `HandRig`, viewport framing math, and layout helpers |
-| `audio.ts`, `theory.ts`, `types.ts` | Spatial Web Audio engine and star-to-torus triangular pitch lattice |
-| `pairing.ts`, `protocol.ts` | Pairing URL resolver, peer/seat/liveness state logic, and wire snapshot codec |
+| `audio.ts`, `theory.ts`, `types.ts` | 15-voice spatial Web Audio engine (with D4 audition preview) and star-to-torus pitch lattice |
+| `pairing.ts`, `protocol.ts` | HTTP/WebSocket signaling URL resolver, transport/peer/seat logic, and `v: 1` wire snapshot codec |
 | `index.html`, `main.tsx`, `vite.config.ts` | Standalone Vite app entrypoint with local `/api/rtc` middleware |
-| `multiplayer.ts`, `rtc-dev.ts` | Browser `P2PRoom` client (WebRTC + HTTP relay) and in-memory dev signaling |
-| `worker/` | Cloudflare Worker + per-room SQLite Durable Object deployed for GitHub Pages pairing |
+| `multiplayer.ts`, `rtc-dev.ts` | Browser `P2PRoom` client (WebSocket relay, HTTP fallback, ping-verified WebRTC DataChannel) and local dev signaling |
+| `worker/` | Cloudflare Worker + per-room Durable Object WebSocket Hibernation relay (`/api/ws`) bridged with in-memory `/api/rtc` |
 | `server/` & [`HOST_SYNC.md`](./HOST_SYNC.md) | Drop-in Postgres `/api/rtc` handler and sync checklist for custom TanStack Start hosts |
 | `.github/workflows/pages.yml` | Builds `dist/` with `VITE_RTC_URL` and publishes to GitHub Pages on pushes to `main` |
 

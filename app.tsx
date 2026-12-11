@@ -129,6 +129,7 @@ type TorusHandle = {
   connect?: (code: string, name: PairRole) => Promise<void>;
   disconnect?: () => void;
   toggleGyro?: () => void;
+  previewVoice?: (instrument: InstrumentId) => void;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
 };
 
@@ -1953,6 +1954,18 @@ export function InstrumentApp() {
       connect,
       disconnect,
       toggleGyro,
+      previewVoice: (instrument) => {
+        if (muteRef.current || roleRef.current === "hand") return;
+        if (audio.isRunning()) {
+          audio.preview(instrument);
+          return;
+        }
+        void audio.unlock().then(() => {
+          if (!disposed && !muteRef.current && roleRef.current !== "hand" && audio.isRunning()) {
+            audio.preview(instrument);
+          }
+        });
+      },
       setHoldZoom: (dir) => {
         holdZoomDir = dir;
       },
@@ -2458,6 +2471,7 @@ export function InstrumentApp() {
     if (specsRef.current.length === 0) {
       setVoicePick(instrument);
       voicePickRef.current = instrument;
+      window.__torus?.previewVoice?.(instrument);
       return;
     }
     setVoicePick(null);
@@ -3614,13 +3628,13 @@ export function InstrumentApp() {
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Start</h2>
                 <p className="mt-1">
-                  Tap Sphere, Prism, or Cube in the bottom corner to drop a shape from the top of the glass ring (up to nine). Sound starts automatically and follows each shape across the triangles.
+                  Tap Sphere, Prism, or Cube along the bottom row to drop a shape from the top of the glass ring (up to nine). Sound starts automatically and follows each shape across the triangles. Tap any voice before dropping a shape to hear a short preview note.
                 </p>
               </section>
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Portrait, Tilt & Physics</h2>
                 <p className="mt-1">
-                  In portrait mode on a phone, the ring opens standing vertical and sized to fit inside the screen with no pairing required. Shapes are rigid bodies simulated inside the hollow glass shell with Rapier. Tilting your phone shifts real 3D gravity across the tube—left, right, forward, or upside down—and gently tilts the glass. Use the Tilt pill to enable or toggle motion, and the crosshair button to recenter and recalibrate your holding angle.
+                  In portrait mode on a phone, the ring opens standing vertical and sized to fit inside the screen with no pairing required. Shapes are rigid bodies simulated inside the hollow glass shell with Rapier. Tilting your phone shifts real 3D gravity across the tube—left, right, forward, or upside down—and gently tilts the glass. Use Tilt off / Tilt on right under the top bar to toggle motion, and Recenter beside it to refit the ring and recalibrate your holding angle.
                 </p>
               </section>
               <section>
@@ -3635,13 +3649,13 @@ export function InstrumentApp() {
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Voices & Grid</h2>
                 <p className="mt-1">
-                  Glass (bowl), Mallet (bar), Air (flute), Bell (chime), and String (bowed tone) each carry their own color. Pick a voice before or after adding a shape. Adjust volume or size in the bottom strip, or press and hold a shape chip for a fine vertical fader. Use the △ slider (4–36) to change triangle density and 1 / 2 / 3 to sound a single note, minor third, or minor triad.
+                  Choose from 15 colored voices along the scrollable voice strip: Glass, Mallet, Air, Bell, String, Organ, Synth, Bass, Harp, Brass, Reed, Choir, Kalimba, Pad, and Pulse. Tap a numbered chip in the Select row (or tap a shape in the ring) to select it without changing its voice, then tap any voice to assign it immediately. Tap the selected chip again to mute or wake it. Size and Vol sit side by side right above the voice strip (or press and hold a chip for a fine vertical fader). Use the △ slider (4–36) for triangle density and 1 / 2 / 3 for a single note, minor third, or minor triad.
                 </p>
               </section>
               <section>
                 <h2 className="font-display text-xl font-semibold text-gold">Pairing Screens</h2>
                 <p className="mt-1">
-                  A desktop opens with a four-character code (or pick “Show a code on this screen” inside the link dialog). Enter the code on a phone to steer that screen over WebRTC while keeping sound on the host screen. On a phone alone, Torus stays fully standalone and never requires a connection.
+                  A desktop opens with a four-character code beside the i button (or pick “Show a code on this screen” inside the link dialog). Scan the QR code, share the link with Copy link, or enter the code on a phone—on Wi-Fi or cellular—to steer silently via cloud WebSocket relay (upgrading to a verified direct peer link when available) while keeping sound on the host screen. On a phone alone, Torus stays fully standalone and never requires a connection.
                 </p>
               </section>
               <section>
