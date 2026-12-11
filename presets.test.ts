@@ -7,6 +7,7 @@ import {
   displayPlayCount,
   findPreset,
   isBuiltinPresetId,
+  launchVelocityAt,
   loadCustomPresets,
   loadPresetCounts,
   parsePopularResponse,
@@ -51,12 +52,13 @@ describe("presets catalog", () => {
     assert.equal(PRESETS[19]!.probes.length, MAX_SHAPES);
   });
 
-  it("represents every instrument, shape, merge count, motion pattern, scale band, detail extreme, pinned and standby state", () => {
+  it("represents every instrument, shape, merge count, motion pattern, key, gyro mode, scale band, detail extreme, pinned and standby state", () => {
     const usedVoices = new Set<string>();
     const usedShapes = new Set<string>();
     const usedMerges = new Set<number>();
     const usedPatterns = new Set<string>();
     const usedSpatial = new Set<string>();
+    const usedPinnedCols = new Set<number>();
     let minScale = Infinity;
     let maxScale = -Infinity;
     let minDetail = Infinity;
@@ -66,11 +68,20 @@ describe("presets catalog", () => {
     let hasStandby = false;
     let hasCloseZoom = false;
     let hasWideZoom = false;
+    let gyroOffCount = 0;
+    let gyroOnCount = 0;
+    let launchedCount = 0;
 
     for (const p of PRESETS) {
       usedMerges.add(p.merge);
       usedPatterns.add(p.pattern);
       usedSpatial.add(p.spatial);
+      if (p.gyro) {
+        gyroOnCount += 1;
+        assert.ok(p.tags.includes("Tilt On"), `gyro-enabled preset ${p.id} should display Tilt On tag`);
+      } else {
+        gyroOffCount += 1;
+      }
       minDetail = Math.min(minDetail, p.detail);
       maxDetail = Math.max(maxDetail, p.detail);
       if (p.zoomRatio <= 0.65) hasCloseZoom = true;
@@ -80,9 +91,14 @@ describe("presets catalog", () => {
         usedShapes.add(probe.shape);
         minScale = Math.min(minScale, probe.scale);
         maxScale = Math.max(maxScale, probe.scale);
-        if (probe.pinned) hasPinned = true;
-        else hasUnpinned = true;
+        if (probe.pinned) {
+          hasPinned = true;
+          if (probe.cell) usedPinnedCols.add(((probe.cell.col % 12) + 12) % 12);
+        } else {
+          hasUnpinned = true;
+        }
         if (probe.on === false) hasStandby = true;
+        if (probe.launch) launchedCount += 1;
       }
     }
 
@@ -103,6 +119,10 @@ describe("presets catalog", () => {
     assert.equal(maxDetail, 36);
     assert.ok(minScale <= 0.56 && maxScale >= 1.6);
     assert.ok(hasPinned && hasUnpinned && hasStandby && hasCloseZoom && hasWideZoom);
+    assert.ok(gyroOffCount >= 16, `most demos should keep gyro off, got ${gyroOffCount}/20`);
+    assert.ok(gyroOnCount >= 2 && gyroOnCount <= 4, `expected 2-4 Tilt On showcase demos, got ${gyroOnCount}`);
+    assert.equal(usedPinnedCols.size, 12, "all 12 Circle-of-Fifths columns should be anchored across demos");
+    assert.ok(launchedCount >= 40, `expected energetic tangential launches across demos, got ${launchedCount}`);
   });
 
   it("places every pinned musical cell on the exact intended Circle-of-Fifths note inside the glass", () => {
@@ -114,6 +134,11 @@ describe("presets catalog", () => {
         const item = resolved[i]!;
         const raw = p.probes[i]!;
         assert.ok(tubeDistance(item.local) < MINOR_R, `probe ${i} in ${p.id} escaped cavity`);
+        if (raw.pinned || raw.on === false) {
+          assert.equal(item.kick, null, `pinned/standby probe ${i} in ${p.id} should not receive a launch kick`);
+        } else if (raw.launch) {
+          assert.ok(item.kick && Math.hypot(item.kick.x, item.kick.y, item.kick.z) > 0.5);
+        }
         if (raw.cell) {
           const recovered = pointToTorus(item.local);
           const tri = triangleAt(recovered.u, recovered.v, grid);
@@ -140,6 +165,14 @@ describe("presets catalog", () => {
         }
       }
     }
+
+    // Verify tangential launch velocity is perpendicular to the radial vector in XZ
+    const u = 1.1;
+    const v = 1.5;
+    const vel = launchVelocityAt(u, v, { ring: 4, tube: 0 });
+    const radialDot = Math.cos(u) * vel.x + Math.sin(u) * vel.z;
+    assert.ok(Math.abs(radialDot) < 1e-6, `ring launch should be strictly tangential, dot=${radialDot}`);
+    assert.ok(Math.abs(Math.hypot(vel.x, vel.y, vel.z) - 4) < 1e-6);
   });
 
   it("ranks the 3 flagship popular presets first and lets play history bubble favorites up", () => {
@@ -197,6 +230,7 @@ describe("presets catalog", () => {
         detail: 16,
         merge: 2,
         spinLocked: true,
+        gyro: true,
         pattern: "figure8",
         pose: { yaw: 0.4, pitch: 1.2, roll: 0.15, lift: 0, vy: 0.5, vp: 0.3 },
         zoomRatio: 0.85,
@@ -208,9 +242,11 @@ describe("presets catalog", () => {
       },
     });
     assert.equal(custom.custom, true);
+    assert.equal(custom.gyro, true);
     assert.ok(custom.id.startsWith("custom-"));
     assert.ok(custom.tags.includes("1 Pinned"));
     assert.ok(custom.tags.includes("Figure-8"));
+    assert.ok(custom.tags.includes("Tilt On"));
     assert.ok(custom.tags.includes("3D Inside"));
 
     const saved = saveCustomPreset(custom, [], fakeStorage);
@@ -218,6 +254,7 @@ describe("presets catalog", () => {
     const loaded = loadCustomPresets(fakeStorage);
     assert.equal(loaded.length, 1);
     assert.equal(loaded[0]?.name, "Midnight Glass");
+    assert.equal(loaded[0]?.gyro, true);
     assert.equal(loaded[0]?.probes.length, 2);
     assert.equal(loaded[0]?.probes[0]?.pinned, true);
 

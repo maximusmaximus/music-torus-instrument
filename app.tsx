@@ -1193,6 +1193,46 @@ export function InstrumentApp() {
     };
     unlockRef.current = (askMotion = false) => unlock(askMotion, false);
 
+    const setGyroEnabled = (
+      enabled: boolean,
+      opts: { requestPerm?: boolean; handheldOnly?: boolean } = {},
+    ) => {
+      if (!enabled) {
+        gyroEnabled = false;
+        stopOrient();
+        gyro.live = false;
+        gyro.target.yaw = 0;
+        gyro.target.pitch = 0;
+        gyro.target.roll = 0;
+        gyroOff.yaw = 0;
+        gyroOff.pitch = 0;
+        gyroOff.roll = 0;
+        targetGravity.x = defaultDown.x;
+        targetGravity.y = defaultDown.y;
+        targetGravity.z = defaultDown.z;
+        liveGravity.x = defaultDown.x;
+        liveGravity.y = defaultDown.y;
+        liveGravity.z = defaultDown.z;
+        if (gyroStateLocal === "on" || (sensorSupported && handheldRef.current)) {
+          updateGyroState("off");
+        }
+        return;
+      }
+      if (!sensorSupported) return;
+      if (opts.handheldOnly && !handheldRef.current) return;
+      if (needsMotionPerm && !permGranted) {
+        if (opts.requestPerm) {
+          gyroEnabled = true;
+          unlock(true, false);
+        }
+        return;
+      }
+      gyroEnabled = true;
+      if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
+      listenOrient();
+      updateGyroState("on");
+    };
+
     const toggleGyro = () => {
       void audio.unlock();
       if (!sensorSupported) {
@@ -1203,22 +1243,7 @@ export function InstrumentApp() {
         unlock(true, true);
         return;
       }
-      gyroEnabled = !gyroEnabled;
-      if (gyroEnabled) {
-        if (lastRawGravity) neutralGravity = normalizeVec3(lastRawGravity);
-        listenOrient();
-        updateGyroState("on");
-      } else {
-        stopOrient();
-        gyro.live = false;
-        gyro.target.yaw = 0;
-        gyro.target.pitch = 0;
-        gyro.target.roll = 0;
-        targetGravity.x = defaultDown.x;
-        targetGravity.y = defaultDown.y;
-        targetGravity.z = defaultDown.z;
-        updateGyroState("off");
-      }
+      setGyroEnabled(!gyroEnabled, { requestPerm: true });
     };
 
     const recenter = () => {
@@ -2071,6 +2096,7 @@ export function InstrumentApp() {
         detail: detailRef.current,
         merge: mergeRef.current,
         spinLocked: spinLockRef.current,
+        gyro: gyroEnabled && gyroStateLocal === "on",
         pattern: activePattern,
         pose: {
           yaw: spin.yaw,
@@ -2102,6 +2128,7 @@ export function InstrumentApp() {
           : presetOrId;
       if (!preset) return;
       unlock(false);
+      setGyroEnabled(preset.gyro === true, { requestPerm: preset.gyro === true, handheldOnly: true });
       setInfoOpen(false);
       setSaveOpen(false);
       setVoiceMenu(null);
@@ -2177,6 +2204,7 @@ export function InstrumentApp() {
           roll: userRoll,
         };
         patternElapsed = 0;
+        if (!preset.gyro) setGyroEnabled(false);
         showSpin();
         view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
         view?.setDetail(detailNext);
@@ -2190,6 +2218,7 @@ export function InstrumentApp() {
           );
           for (let i = 0; i < resolved.length; i++) {
             if (parked[i]) cavity.pin(i, parked[i]!);
+            else if (resolved[i]?.kick) cavity.setVelocity(i, resolved[i]!.kick!);
           }
         }
         syncPinned();
@@ -2215,7 +2244,7 @@ export function InstrumentApp() {
         }
       };
 
-      audio.fadeForPreset(install, { outSec: 0.18, inSec: 0.85 });
+      audio.fadeForPreset(install, { outSec: 0.22, inSec: 0.85 });
     };
 
     window.__torus = {
@@ -3667,7 +3696,9 @@ export function InstrumentApp() {
               className={
                 "preset-tag" +
                 (tag.includes("Pinned") && pinnedCount > 0 ? " is-pin" : "") +
-                (tag.includes("3D") ? " is-spatial" : "")
+                (tag.includes("3D") ? " is-spatial" : "") +
+                (tag === "Tilt On" ? " is-tilt" : "") +
+                (tag.startsWith("Key:") ? " is-key" : "")
               }
             >
               {tag}
@@ -4351,7 +4382,8 @@ export function InstrumentApp() {
                                       className={
                                         "preset-tag" +
                                         (tag.includes("Pinned") ? " is-pin" : "") +
-                                        (tag.includes("3D") ? " is-spatial" : "")
+                                        (tag.includes("3D") ? " is-spatial" : "") +
+                                        (tag === "Tilt On" ? " is-tilt" : "")
                                       }
                                     >
                                       {tag}

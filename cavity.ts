@@ -106,6 +106,15 @@ export class CavityWorld {
     if (actor) actor.parked = null;
   }
 
+  /** Impart an initial cavity-frame linear velocity so choreographed presets launch smoothly. */
+  setVelocity(index: number, vel: Vec3): void {
+    const actor = this.actors[index];
+    if (!actor || actor.parked) return;
+    this.mode(actor, true, false);
+    actor.body.setLinvel({ x: vel.x, y: vel.y, z: vel.z }, true);
+    actor.body.wakeUp();
+  }
+
   forget(index: number): void {
     const actor = this.actors[index];
     if (!actor) return;
