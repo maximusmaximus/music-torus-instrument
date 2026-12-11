@@ -37,6 +37,53 @@ export function createMemoryRtc(): MemoryRtcStore {
   return new Map();
 }
 
+export type MemoryPopularStore = Map<string, number>;
+
+export function createMemoryPopular(): MemoryPopularStore {
+  return new Map();
+}
+
+const PRESET_ID_RE = /^[a-z0-9-]{3,48}$/;
+
+function readPopularSnapshot(store: MemoryPopularStore): { counts: Record<string, number>; totalPlays: number } {
+  const counts: Record<string, number> = {};
+  let totalPlays = 0;
+  for (const [id, plays] of store) {
+    if (plays > 0) {
+      counts[id] = plays;
+      totalPlays += plays;
+    }
+  }
+  return { counts, totalPlays };
+}
+
+export function handleMemoryPopular(
+  store: MemoryPopularStore,
+  req: { method: string; bodyText?: string; allowedIds?: ReadonlySet<string> },
+): { status: number; body: unknown } {
+  if (req.method === "GET") {
+    return { status: 200, body: readPopularSnapshot(store) };
+  }
+  if (req.method === "POST") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(req.bodyText ?? "");
+    } catch {
+      return { status: 400, body: { error: "invalid JSON" } };
+    }
+    const id =
+      parsed && typeof parsed === "object" && typeof (parsed as { id?: unknown }).id === "string"
+        ? (parsed as { id: string }).id.trim()
+        : "";
+    if (!PRESET_ID_RE.test(id) || (req.allowedIds && !req.allowedIds.has(id))) {
+      return { status: 400, body: { error: "unknown preset" } };
+    }
+    store.set(id, (store.get(id) ?? 0) + 1);
+    return { status: 200, body: { ok: true, ...readPopularSnapshot(store) } };
+  }
+  return { status: 405, body: { error: "method not allowed" } };
+}
+
 function parseId(value: unknown): string | null {
   return typeof value === "string" && ID_RE.test(value) ? value : null;
 }

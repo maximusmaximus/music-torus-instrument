@@ -34,6 +34,22 @@ export function resolveWsUrl(configured?: string | null, baseHref?: string): str
   return url.toString();
 }
 
+/** Derive the global preset popularity endpoint (/api/presets/popular) from a signaling HTTP URL. */
+export function resolvePopularUrl(configured?: string | null, baseHref?: string): string {
+  const rtc = resolveRtcUrl(configured);
+  if (rtc === DEFAULT_RTC_URL) return "/api/presets/popular";
+  const fallbackBase =
+    baseHref ?? (typeof window !== "undefined" && window.location?.href ? window.location.href : "https://localhost/");
+  const url = new URL(rtc, fallbackBase);
+  const cleanPath = url.pathname.replace(/\/+$/, "");
+  url.pathname = cleanPath.endsWith("/api/rtc")
+    ? `${cleanPath.slice(0, -"/api/rtc".length)}/api/presets/popular`
+    : `${cleanPath}/presets/popular`;
+  url.search = "";
+  url.hash = "";
+  return url.toString();
+}
+
 /** How long recent wire traffic counts a peer as live across cellular jitter or lagging connectionState. */
 export const PEER_ACTIVITY_TTL_MS = 8000;
 

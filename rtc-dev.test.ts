@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createMemoryRtc, handleMemoryRtc, PEER_TTL_MS } from "./rtc-dev.ts";
+import {
+  createMemoryPopular,
+  createMemoryRtc,
+  handleMemoryPopular,
+  handleMemoryRtc,
+  PEER_TTL_MS,
+} from "./rtc-dev.ts";
 
 function url(query = ""): URL {
   return new URL(`http://127.0.0.1/api/rtc${query ? `?${query}` : ""}`);
@@ -86,5 +92,29 @@ describe("local in-memory /api/rtc relay", () => {
       now: 1000 + PEER_TTL_MS + 500,
     });
     assert.deepEqual((after.body as { peers: Array<{ id: string }> }).peers, [{ id: "stage1", name: "stage" }]);
+  });
+
+  it("tracks global preset plays in memory and rejects unknown preset IDs", () => {
+    const pop = createMemoryPopular();
+    const allow = new Set(["aurora-vortex", "glass-rain-wheel"]);
+    assert.deepEqual(handleMemoryPopular(pop, { method: "GET" }), {
+      status: 200,
+      body: { counts: {}, totalPlays: 0 },
+    });
+    assert.equal(
+      handleMemoryPopular(pop, {
+        method: "POST",
+        bodyText: JSON.stringify({ id: "not-real" }),
+        allowedIds: allow,
+      }).status,
+      400,
+    );
+    const inc = handleMemoryPopular(pop, {
+      method: "POST",
+      bodyText: JSON.stringify({ id: "aurora-vortex" }),
+      allowedIds: allow,
+    });
+    assert.equal(inc.status, 200);
+    assert.deepEqual(inc.body, { ok: true, counts: { "aurora-vortex": 1 }, totalPlays: 1 });
   });
 });

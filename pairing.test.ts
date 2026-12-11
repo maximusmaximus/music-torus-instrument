@@ -6,6 +6,7 @@ import {
   evaluateRoomPeers,
   isAckMessage,
   normalizePairCode,
+  resolvePopularUrl,
   resolveRtcUrl,
   resolveWsUrl,
   selectDriverSeat,
@@ -38,6 +39,11 @@ describe("pairing helpers", () => {
     assert.equal(
       resolveWsUrl("/api/rtc", "https://maximusmaximus.github.io/music-torus-instrument/"),
       "wss://maximusmaximus.github.io/api/ws",
+    );
+    assert.equal(resolvePopularUrl(undefined), "/api/presets/popular");
+    assert.equal(
+      resolvePopularUrl("https://music-torus-rtc.example.workers.dev/api/rtc/"),
+      "https://music-torus-rtc.example.workers.dev/api/presets/popular",
     );
   });
 
