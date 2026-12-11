@@ -2939,7 +2939,7 @@ export function InstrumentApp() {
                 type="button"
                 data-testid="enable-sound"
                 onClick={() => unlockRef.current(false)}
-                className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-lime/70 bg-ink/90 px-3.5 py-1 text-xs font-semibold tracking-wide text-lime shadow-[0_0_16px_rgba(214,255,58,0.28)]"
+                className="pointer-events-auto mt-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-lime/70 bg-ink/90 px-3.5 py-1 text-xs font-semibold tracking-wide text-lime shadow-[0_0_16px_rgba(214,255,58,0.28)]"
               >
                 <Xero name="speaker-high-volume" />
                 Tap to enable sound

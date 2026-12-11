@@ -707,24 +707,19 @@ export class P2PRoom {
         return;
       }
       const now = Date.now();
-      slot.dcVerifiedAt = now;
-      const nextVia = this.computeVia(slot, now);
-      const viaChanged = slot.info.via !== nextVia;
-      slot.info.via = nextVia;
-
       if (msg.t === "ping") {
         if (slot.state?.readyState === "open") {
           this.trySendChannel(slot, slot.state, JSON.stringify({ t: "pong" }));
         }
-        if (viaChanged) this.emitPeers();
       } else if (msg.t === "pong") {
+        slot.dcVerifiedAt = now;
+        slot.info.via = this.computeVia(slot, now);
         if (slot.pingSentAt !== undefined) {
           slot.info.rttMs = Math.round(performance.now() - slot.pingSentAt);
           slot.pingSentAt = undefined;
         }
         this.emitPeers();
       } else {
-        if (viaChanged) this.emitPeers();
         this.opts.onMessage?.(slot.info.id, msg.d, channel.label === "state" ? "state" : "reliable");
       }
     };
