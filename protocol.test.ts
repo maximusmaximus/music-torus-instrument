@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { decodeState, encodeState, type WireState } from "./protocol.ts";
 import { LIFT_CAP } from "./gestures.ts";
 import { SPIN_CAP } from "./motion.ts";
+import { INSTRUMENT_COLOR, instrumentHex, INSTRUMENTS } from "./types.ts";
 
 const sample: WireState = {
   v: 1,
@@ -113,5 +114,19 @@ describe("wire state", () => {
     assert.ok(Math.abs(wrapped.yaw - 2.8) > 0.5);
     assert.ok(Math.abs(wrapped.roll) <= Math.PI);
     assert.ok(Math.abs(wrapped.roll - (4 - Math.PI * 2)) < 1e-9);
+  });
+
+  it("round-trips all 15 instrument voices with colors", () => {
+    assert.equal(INSTRUMENTS.length, 15);
+    for (const instrument of INSTRUMENTS) {
+      assert.equal(typeof INSTRUMENT_COLOR[instrument], "number");
+      assert.match(instrumentHex(instrument), /^#[0-9a-f]{6}$/);
+      const encoded = encodeState({
+        ...sample,
+        probes: [{ ...sample.probes[0]!, instrument }],
+      });
+      const back = decodeState(encoded);
+      assert.equal(back?.probes[0]?.instrument, instrument);
+    }
   });
 });

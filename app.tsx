@@ -62,6 +62,7 @@ import {
   clampScale,
   clampVolume,
   instrumentFor,
+  instrumentHex,
   INSTRUMENTS,
   isInstrument,
   isShape,
@@ -147,12 +148,26 @@ function shapeName(shape: ShapeId | undefined): string {
   return "Sphere";
 }
 
+const VOICE_LABELS: Record<InstrumentId, string> = {
+  glass: "Glass",
+  mallet: "Mallet",
+  air: "Air",
+  bell: "Bell",
+  string: "String",
+  organ: "Organ",
+  synth: "Synth",
+  bass: "Bass",
+  harp: "Harp",
+  brass: "Brass",
+  reed: "Reed",
+  choir: "Choir",
+  kalimba: "Kalimba",
+  pad: "Pad",
+  pulse: "Pulse",
+};
+
 function voiceName(id: InstrumentId): string {
-  if (id === "mallet") return "Mallet";
-  if (id === "air") return "Air";
-  if (id === "bell") return "Bell";
-  if (id === "string") return "String";
-  return "Glass";
+  return VOICE_LABELS[id] ?? "Glass";
 }
 
 function makeCode(): string {
@@ -172,9 +187,95 @@ function MergeMark({ count }: { count: MergeCount }) {
 }
 
 function VoiceIcon({ id }: { id: InstrumentId }) {
-  const name =
-    id === "mallet" ? "hammer" : id === "air" ? "flute" : id === "bell" ? "bell" : id === "string" ? "violin" : "wine-glass";
-  return <Xero name={name} />;
+  if (id === "glass") return <Xero name="wine-glass" />;
+  if (id === "mallet") return <Xero name="hammer" />;
+  if (id === "air") return <Xero name="flute" />;
+  if (id === "bell") return <Xero name="bell" />;
+  if (id === "string") return <Xero name="violin" />;
+  const common = {
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    className: "ui-ico voice-ico",
+    "aria-hidden": true,
+  };
+  switch (id) {
+    case "organ":
+      return (
+        <svg {...common}>
+          <path d="M5 20V8M9.5 20V4M14.5 20V6M19 20v-9M3.5 20h17" />
+        </svg>
+      );
+    case "synth":
+      return (
+        <svg {...common}>
+          <path d="M3 16 10 7v10l7-9v8l4-4" />
+        </svg>
+      );
+    case "bass":
+      return (
+        <svg {...common}>
+          <rect x="4.5" y="3" width="15" height="18" rx="3" />
+          <circle cx="12" cy="14" r="3.6" />
+          <circle cx="12" cy="7.3" r="1.2" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "harp":
+      return (
+        <svg {...common}>
+          <path d="M6 20V4c4 0 6 4 12 4l-6 12H6Z" />
+          <path d="M9.2 6.8V20M12.2 8.2v9.2M15 8.5v5.1" strokeWidth="1.5" />
+        </svg>
+      );
+    case "brass":
+      return (
+        <svg {...common}>
+          <path d="M3 13h9l7.5-5v10L12 13" />
+          <path d="M7.5 13v3a2 2 0 0 0 4 0v-3" />
+        </svg>
+      );
+    case "reed":
+      return (
+        <svg {...common}>
+          <path d="M7 4h3l1.5 11a2.5 2.5 0 0 0 5 .4l.7-3.4H20" />
+          <circle cx="10.2" cy="9" r="0.8" fill="currentColor" stroke="none" />
+          <circle cx="10.8" cy="12.5" r="0.8" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "choir":
+      return (
+        <svg {...common}>
+          <ellipse cx="12" cy="6.2" rx="5.5" ry="2.2" />
+          <path d="M6.5 14c1.6-2 3.5-3 5.5-3s3.9 1 5.5 3" />
+          <path d="M4.5 18.5c2.2-2.2 4.8-3.2 7.5-3.2s5.3 1 7.5 3.2" />
+        </svg>
+      );
+    case "kalimba":
+      return (
+        <svg {...common}>
+          <rect x="5" y="4" width="14" height="16" rx="4" />
+          <path d="M8.5 4v7.5M10.8 4v9.5M13.2 4v9.5M15.5 4v7.5" strokeWidth="1.6" />
+          <circle cx="12" cy="16.2" r="1.4" />
+        </svg>
+      );
+    case "pad":
+      return (
+        <svg {...common}>
+          <path d="M3 12c2.5-4.5 5.5-4.5 9 0s6.5 4.5 9 0" />
+          <path d="M3 17c2.5-3.5 5.5-3.5 9 0s6.5 3.5 9 0" opacity="0.65" />
+          <path d="M3 7c2.5-3.5 5.5-3.5 9 0s6.5 3.5 9 0" opacity="0.65" />
+        </svg>
+      );
+    case "pulse":
+      return (
+        <svg {...common}>
+          <path d="M3 16h3.5V8H12v8h5.5V8H21" />
+        </svg>
+      );
+  }
 }
 
 function TiltIcon() {
@@ -238,10 +339,18 @@ function ChevronIcon({ dir }: { dir: "left" | "right" }) {
 function ScrollStrip({
   watch,
   moreLabel = "Scroll to more controls",
+  wrapClass,
+  testId,
+  ariaLabel,
+  onOverflowChange,
   children,
 }: {
   watch: string;
   moreLabel?: string;
+  wrapClass?: string;
+  testId?: string;
+  ariaLabel?: string;
+  onOverflowChange?: (overflows: boolean) => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -254,11 +363,13 @@ function ScrollStrip({
       const left = el.scrollLeft > 4;
       const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
       setEdges((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
+      onOverflowChange?.(left || right);
     };
     sync();
     const rafId = window.requestAnimationFrame(sync);
     const observer = new ResizeObserver(sync);
     observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
     window.addEventListener("resize", sync);
     return () => {
       window.cancelAnimationFrame(rafId);
@@ -270,19 +381,26 @@ function ScrollStrip({
   const nudge = (dir: -1 | 1) => {
     const el = ref.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(160, Math.round(el.clientWidth * 0.65)), behavior: "smooth" });
+    el.scrollBy({ left: dir * Math.max(180, Math.round(el.clientWidth * 0.72)), behavior: "smooth" });
   };
 
   return (
     <div
+      data-testid={testId ? `${testId}-wrap` : undefined}
+      data-fade-left={edges.left ? "true" : "false"}
+      data-fade-right={edges.right ? "true" : "false"}
       className={
         "dock-strip-wrap" +
+        (wrapClass ? ` ${wrapClass}` : "") +
         (edges.left ? " has-fade-left" : "") +
         (edges.right ? " has-fade-right" : "")
       }
     >
       <div
         ref={ref}
+        data-testid={testId}
+        role={ariaLabel ? "group" : undefined}
+        aria-label={ariaLabel}
         className="dock-strip"
         onScroll={(event) => {
           const el = event.currentTarget;
@@ -296,7 +414,7 @@ function ScrollStrip({
       {edges.left ? (
         <button
           type="button"
-          data-testid="strip-more-left"
+          data-testid={testId ? `${testId}-left` : "strip-more-left"}
           aria-label="Scroll to previous controls"
           onClick={() => nudge(-1)}
           className="strip-cue is-left"
@@ -307,7 +425,7 @@ function ScrollStrip({
       {edges.right ? (
         <button
           type="button"
-          data-testid="strip-more-right"
+          data-testid={testId ? `${testId}-right` : "strip-more-right"}
           aria-label={moreLabel}
           onClick={() => nudge(1)}
           className="strip-cue is-right"
@@ -325,20 +443,18 @@ function groupStyle(color: string): CSSProperties {
   return { "--group": color } as CSSProperties;
 }
 
-const VOICE_HUE: Record<InstrumentId, NeonHue> = {
-  glass: "cyan",
-  mallet: "amber",
-  air: "lime",
-  bell: "violet",
-  string: "magenta",
-};
+function keyStyle(color: string): CSSProperties {
+  return { "--key": color } as CSSProperties;
+}
 
 function NeonKey({
   id,
   label,
   title,
   hue,
+  color,
   on,
+  selected,
   disabled,
   pulse,
   extraClass,
@@ -352,8 +468,10 @@ function NeonKey({
   id?: string;
   label: string;
   title?: string;
-  hue: NeonHue;
+  hue?: NeonHue;
+  color?: string;
   on?: boolean;
+  selected?: boolean;
   disabled?: boolean;
   pulse?: boolean;
   extraClass?: string;
@@ -368,16 +486,18 @@ function NeonKey({
     <button
       type="button"
       data-testid={id}
+      data-selected={selected === undefined ? undefined : selected ? "true" : "false"}
       aria-label={label}
       title={title ?? label}
-      aria-pressed={on}
+      aria-pressed={selected ?? on}
       disabled={disabled}
+      style={color ? keyStyle(color) : undefined}
       onClick={onClick}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
-      className={`neon-key neon-${hue}${on ? " is-on" : ""}${pulse ? " is-empty" : ""}${extraClass ? ` ${extraClass}` : ""}`}
+      className={`neon-key${hue ? ` neon-${hue}` : ""}${on ? " is-on" : ""}${selected ? " is-selected" : ""}${pulse ? " is-empty" : ""}${extraClass ? ` ${extraClass}` : ""}`}
     >
       {children}
     </button>
@@ -423,6 +543,7 @@ export function InstrumentApp() {
   const [linkVia, setLinkVia] = useState<"direct" | "relay" | null>(null);
   const [audioLocked, setAudioLocked] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [voicesOverflow, setVoicesOverflow] = useState(false);
   const [pairNote, setPairNote] = useState(false);
   const [linkError, setLinkError] = useState("");
   const [signalWarn, setSignalWarn] = useState("");
@@ -908,7 +1029,10 @@ export function InstrumentApp() {
 
     const toggleGyro = () => {
       void audio.unlock();
-      if (!sensorSupported) return;
+      if (!sensorSupported) {
+        setTiltNotice("Motion sensor isn’t available on this device.");
+        return;
+      }
       if (needsMotionPerm && !permGranted) {
         unlock(true, true);
         return;
@@ -1700,6 +1824,8 @@ export function InstrumentApp() {
       parked.push(null);
       stuckNotes.push([]);
       const instrument = voicePickRef.current ?? instrumentFor(shape);
+      voicePickRef.current = null;
+      setVoicePick(null);
       const next = [
         ...specsRef.current,
         { shape, scale: 1, on: true, volume: 0.8, instrument },
@@ -2283,20 +2409,35 @@ export function InstrumentApp() {
       return;
     }
     const already = slot === index;
-    const pick = voicePick;
+    setVoicePick(null);
+    voicePickRef.current = null;
+    slotRef.current = index;
     setSlot(index);
+    if (!already) return;
     setSpecs((prev) => {
-      const next = prev.map((spec, i) => {
-        if (i !== index) return spec;
-        const withVoice = pick ? { ...spec, instrument: pick } : spec;
-        if (!already) return withVoice.on ? withVoice : { ...withVoice, on: true };
-        if (pick && pick !== spec.instrument) return { ...withVoice, on: true };
-        return { ...spec, on: !spec.on };
-      });
+      const next = prev.map((spec, i) => (i === index ? { ...spec, on: !spec.on } : spec));
       specsRef.current = next;
       return next;
     });
   };
+
+  useEffect(() => {
+    if (specs.length === 0) return;
+    const strip = document.querySelector('[data-testid="voice-strip"]');
+    const active = strip?.querySelector('[data-voice-active="true"]');
+    if (!(strip instanceof HTMLElement) || !(active instanceof HTMLElement)) return;
+    const maxScroll = strip.scrollWidth - strip.clientWidth;
+    if (maxScroll <= 4) return;
+    const stripRect = strip.getBoundingClientRect();
+    const btnRect = active.getBoundingClientRect();
+    const leftInStrip = btnRect.left - stripRect.left + strip.scrollLeft;
+    const rightInStrip = leftInStrip + btnRect.width;
+    let nextLeft: number;
+    if (leftInStrip < 72) nextLeft = 0;
+    else if (strip.scrollWidth - rightInStrip < 72) nextLeft = maxScroll;
+    else nextLeft = Math.max(0, Math.min(maxScroll, leftInStrip - (strip.clientWidth - btnRect.width) / 2));
+    strip.scrollTo({ left: nextLeft, behavior: "smooth" });
+  }, [slot, specs.length]);
 
   const setVolume = (index: number, volume: number) => {
     setSpecs((prev) => {
@@ -2314,10 +2455,16 @@ export function InstrumentApp() {
       volHold.current = false;
       return;
     }
-    setVoicePick(instrument);
-    voicePickRef.current = instrument;
+    if (specsRef.current.length === 0) {
+      setVoicePick(instrument);
+      voicePickRef.current = instrument;
+      return;
+    }
+    setVoicePick(null);
+    voicePickRef.current = null;
+    const targetIndex = slotRef.current;
     setSpecs((prev) => {
-      const next = prev.map((spec, i) => (i === slot ? { ...spec, instrument } : spec));
+      const next = prev.map((spec, i) => (i === targetIndex ? { ...spec, instrument, on: true } : spec));
       specsRef.current = next;
       return next;
     });
@@ -2476,23 +2623,22 @@ export function InstrumentApp() {
   });
 
   const renderTiltButton = () => {
-    if (!handheld || gyroState === "unavailable") return null;
     const text =
-      gyroState === "prompt"
-        ? "Use tilt"
-        : gyroState === "on"
-          ? "Tilt"
-          : gyroState === "denied"
-            ? "No tilt"
-            : "Tilt off";
+      gyroState === "on"
+        ? "Tilt on"
+        : gyroState === "denied"
+          ? "No tilt"
+          : "Tilt off";
     const aria =
       gyroState === "prompt"
-        ? "Enable tilt gyroscope"
+        ? "Tilt off — tap to enable tilt gyroscope"
         : gyroState === "on"
-          ? "Tilt active — tap to turn off"
+          ? "Tilt on — tap to turn off"
           : gyroState === "denied"
             ? "Motion access blocked in browser settings"
-            : "Tilt off — tap to turn on";
+            : gyroState === "unavailable"
+              ? "Tilt off — motion sensor unavailable on this device"
+              : "Tilt off — tap to turn on";
     return (
       <button
         type="button"
@@ -2500,7 +2646,7 @@ export function InstrumentApp() {
         aria-pressed={gyroState === "on"}
         aria-label={aria}
         onClick={() => window.__torus?.toggleGyro?.()}
-        className={`tilt-pill is-${gyroState}`}
+        className={`sub-pill tilt-pill is-${gyroState}`}
       >
         <TiltIcon />
         <span>{text}</span>
@@ -2508,105 +2654,203 @@ export function InstrumentApp() {
     );
   };
 
-  const renderSession = (withSound = true) => (
-    <>
-      {withSound ? (
-        <div className="dock-group" style={groupStyle("#ff2bd6")}>
-          <NeonKey
-            id="mute"
-            label={quiet || muted ? "Unmute" : "Mute"}
-            hue="magenta"
-            on={quiet || muted}
-            onClick={toggleMute}
-          >
-            {quiet || muted ? <Xero name="muted-speaker" /> : <Xero name="speaker-high-volume" />}
+  const renderTopChrome = (isPad: boolean) => (
+    <header data-dock className="chrome-header">
+      <div className="chrome-bar" data-testid="top-bar">
+        <div className="chrome-left">
+          <NeonKey id="info" label="About & controls" hue="violet" extraClass="top-btn" onClick={() => setInfoOpen(true)}>
+            <Xero name="information" />
           </NeonKey>
+          {role === "stage" && code ? (
+            <>
+              <button
+                type="button"
+                data-testid="pairing-code"
+                aria-label={`Show pairing code ${code}`}
+                title={signalWarn || `Show pairing code ${code}`}
+                onClick={() => setCodeOpen(true)}
+                className={
+                  "neon-code top-code" +
+                  (linkPhase === "connecting" ? " is-connecting" : "") +
+                  (linked ? " is-live" : "") +
+                  (signalWarn && !linked ? " is-warn" : "")
+                }
+              >
+                {linked ? (
+                  <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
+                ) : signalWarn ? (
+                  <span className="inline-block size-2 rounded-full bg-amber shadow-[0_0_8px_#ffe14a]" />
+                ) : null}
+                {code}
+              </button>
+              {listenUrl ? (
+                <a
+                  href={listenUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="Open listen-only tab"
+                  title="Listen-only link"
+                  className="neon-key neon-amber top-btn hidden sm:flex"
+                >
+                  <Xero name="headphone" />
+                </a>
+              ) : null}
+            </>
+          ) : role === "ear" || (role === "hand" && !driving) ? (
+            <>
+              <span className="neon-key neon-amber top-btn is-on" aria-label="Listening to paired screen" title="Listening">
+                <Xero name="headphone" />
+              </span>
+              <NeonKey id="pair-leave" label="Leave room and play solo" hue="amber" extraClass="top-btn" onClick={playSolo}>
+                <Xero name="cross-mark" />
+              </NeonKey>
+            </>
+          ) : (
+            <NeonKey
+              id="pair-open"
+              label={role === "hand" ? "Change pairing code" : "Pair with another screen"}
+              hue="amber"
+              extraClass="top-btn"
+              on={pairOpen}
+              onClick={() => {
+                setLinkError("");
+                setPairOpen(true);
+              }}
+            >
+              <Xero name="link" />
+            </NeonKey>
+          )}
         </div>
-      ) : null}
-      <div className="dock-group" style={groupStyle("#ffe14a")}>
-        {role === "stage" && code ? (
+
+        <div className="chrome-center">
+          {linked ? (
+            <div
+              data-testid={isPad ? "hand-badge" : "linked-toast"}
+              data-phase="connected"
+              data-via={linkVia ?? ""}
+              role="status"
+              className={"linked-toast is-live" + (pairNote ? " is-fresh" : "")}
+            >
+              <span className="linked-toast-main">
+                <span className="linked-dot" aria-hidden="true" />
+                Linked
+              </span>
+              {isPad ? (
+                <span className="linked-toast-sub">
+                  {code}
+                  {linkVia === "direct" ? " · Direct" : linkVia === "relay" ? " · Relay" : ""}
+                </span>
+              ) : pairNote ? (
+                <span className="linked-toast-sub">Sound on this screen</span>
+              ) : null}
+            </div>
+          ) : role === "stage" && linkPhase === "connecting" ? (
+            <div data-testid="pair-status" data-phase="connecting" role="status" className="linked-toast is-connecting">
+              <span className="linked-toast-main">
+                <Xero name="hourglass-not-done" className="linked-spin animate-spin" />
+                Linking…
+              </span>
+            </div>
+          ) : null}
+        </div>
+
+        <div className="chrome-right">
           <button
             type="button"
-            data-testid="pairing-code"
-            aria-label={`Show pairing code ${code}`}
-            title={signalWarn || `Show pairing code ${code}`}
-            onClick={() => setCodeOpen(true)}
-            className={
-              "neon-code" +
-              (linkPhase === "connecting" ? " is-connecting" : "") +
-              (linked ? " is-live" : "") +
-              (signalWarn && !linked ? " is-warn" : "")
-            }
+            data-testid="spin-lock"
+            aria-pressed={spinLocked}
+            aria-label={spinLocked ? "Unlock the spin" : "Lock the spin"}
+            title={spinLocked ? "Unlock spin" : "Lock current spin"}
+            onClick={toggleLock}
+            className={"spin-lock" + (spinLocked ? " is-on" : "")}
           >
-            {linked ? (
-              <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
-            ) : signalWarn ? (
-              <span className="inline-block size-2 rounded-full bg-amber shadow-[0_0_8px_#ffe14a]" />
-            ) : null}
-            {code}
+            {spinLocked ? <Xero name="locked" /> : <Xero name="unlocked" />}
+          </button>
+          <button
+            type="button"
+            data-testid="mute"
+            aria-pressed={quiet || muted}
+            aria-label={quiet || muted ? "Sound off — tap to unmute" : "Sound on — tap to mute"}
+            title={quiet || muted ? "Unmute" : "Mute"}
+            onClick={toggleMute}
+            className={"spin-lock is-sound" + (quiet || muted ? " is-on" : "")}
+          >
+            {quiet || muted ? <Xero name="muted-speaker" /> : <Xero name="speaker-high-volume" />}
+          </button>
+          {canFs && !isPad ? (
+            <button
+              type="button"
+              data-testid="fullscreen-toggle"
+              aria-pressed={fsOn}
+              aria-label={fsOn ? "Exit fullscreen" : "Enter fullscreen"}
+              title={fsOn ? "Exit fullscreen" : "Fullscreen"}
+              onClick={toggleFullscreen}
+              className="spin-lock is-subtle hidden md:flex"
+            >
+              <FullscreenIcon active={fsOn} />
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="chrome-sub-row" data-testid="top-sub-bar">
+        <button
+          type="button"
+          data-testid="recenter"
+          aria-label="Fit ring and recenter tilt"
+          title="Recenter & recalibrate tilt (0)"
+          onClick={() => window.__torus?.recenter()}
+          className="sub-pill recenter-pill"
+        >
+          <RecenterIcon />
+          <span>Recenter</span>
+        </button>
+        {renderTiltButton()}
+        {isPad ? (
+          <button
+            type="button"
+            data-testid="play-solo"
+            onClick={playSolo}
+            className="sub-pill solo-pill"
+          >
+            Play solo
           </button>
         ) : null}
-        {role === "stage" && listenUrl ? (
-          <a href={listenUrl} target="_blank" rel="noreferrer" aria-label="Open listen-only tab" title="Listen-only link" className="neon-key neon-amber">
-            <Xero name="headphone" />
-          </a>
-        ) : null}
-        {role === "solo" ? (
-          <NeonKey
-            id="pair-open"
-            label="Pair with another screen"
-            hue="amber"
-            on={pairOpen}
-            onClick={() => {
-              setLinkError("");
-              setPairOpen(true);
-            }}
-          >
-            <Xero name="link" />
-          </NeonKey>
-        ) : null}
-        {role === "ear" || (role === "hand" && !driving) ? (
-          <>
-            <span className="neon-key neon-amber is-on" aria-label="Listening to paired screen" title="Listening">
-              <Xero name="headphone" />
-            </span>
-            <NeonKey id="pair-leave" label="Leave room and play solo" hue="amber" onClick={playSolo}>
-              <Xero name="cross-mark" />
-            </NeonKey>
-          </>
-        ) : null}
-        {role === "hand" && driving ? (
-          <NeonKey
-            id="pair-open"
-            label="Change pairing code"
-            hue="amber"
-            on={pairOpen}
-            onClick={() => {
-              setLinkError("");
-              setPairOpen(true);
-            }}
-          >
-            <Xero name="link" />
-          </NeonKey>
-        ) : null}
-        <NeonKey id="info" label="About & controls" hue="violet" onClick={() => setInfoOpen(true)}>
-          <Xero name="information" />
-        </NeonKey>
       </div>
-      {renderTiltButton()}
-    </>
+
+      {!isPad && audioLocked ? (
+        <div className="chrome-notice-row">
+          <button
+            type="button"
+            data-testid="enable-sound"
+            onClick={() => unlockRef.current(false)}
+            className="pointer-events-auto inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-lime/70 bg-ink/90 px-3.5 py-1.5 text-xs font-semibold tracking-wide text-lime shadow-[0_0_16px_rgba(214,255,58,0.28)]"
+          >
+            <Xero name="speaker-high-volume" />
+            Tap to enable sound
+          </button>
+        </div>
+      ) : null}
+      {tiltNotice ? (
+        <div className="chrome-notice-row">
+          <p role="status" className="inline-block rounded-full border border-amber/60 bg-ink/90 px-3.5 py-1 text-xs text-amber">
+            {tiltNotice}
+          </p>
+        </div>
+      ) : null}
+    </header>
   );
 
   const renderAdds = (inPad: boolean) => (
-    <div className="dock-group" style={groupStyle("#3dfff2")}>
+    <div className="dock-group add-group" style={groupStyle("#3dfff2")}>
       {SHAPES.map((shape) => {
-        const hue = voicePick ? VOICE_HUE[voicePick] : VOICE_HUE[instrumentFor(shape)];
+        const color = instrumentHex(voicePick ?? instrumentFor(shape));
         return (
           <NeonKey
             key={shape}
             id={`add-${shape}`}
             label={`Drop a ${shapeName(shape)} inside the torus`}
-            hue={hue}
+            color={color}
             disabled={specs.length >= MAX_SHAPES}
             pulse={inPad && specs.length === 0}
             extraClass="add-btn"
@@ -2621,40 +2865,59 @@ export function InstrumentApp() {
     </div>
   );
 
-  const renderShapeControls = () => {
+  const renderObjectRow = () => {
     if (specs.length === 0) return null;
     const activeSpec = specs[slot];
     const activePinned = Boolean(pinnedFlags[slot]);
+    const activeColor = activeSpec ? instrumentHex(activeSpec.instrument) : "#ff2bd6";
     return (
-      <>
-        <div className="dock-group" data-shape-row style={groupStyle("#ff2bd6")}>
-          {specs.map((spec, index) => (
-            <span key={`${index}-${spec.shape}`} className="contents" data-vol-hold={index}>
-              <NeonKey
-                id={`power-${index}`}
-                label={
-                  slot === index
-                    ? `${spec.on ? "Silence" : "Wake"} the ${shapeName(spec.shape)}. Hold for volume or drag off to remove.`
-                    : `Select the ${shapeName(spec.shape)}. Hold for volume or drag off to remove.`
-                }
-                hue={VOICE_HUE[spec.instrument]}
-                on={slot === index && spec.on}
-                onClick={() => onShape(index)}
-                onPointerDown={beginMenuDrag(index)}
-                onPointerMove={moveMenuDrag}
-                onPointerUp={endMenuDrag}
-                onPointerCancel={endMenuDrag}
-              >
-                <span className={spec.on ? "" : "opacity-35"}>{shapeGlyph(spec.shape)}</span>
-                {pinnedFlags[index] ? <span className="pin-dot" aria-hidden="true" /> : null}
-              </NeonKey>
-            </span>
-          ))}
+      <ScrollStrip
+        watch={`obj:${specs.length}:${slot}:${activeSpec?.instrument ?? ""}:${activePinned ? 1 : 0}:${orientation}`}
+        moreLabel="Scroll to more placed objects"
+        testId="object-strip"
+        ariaLabel="Placed objects — tap to select, tap selected to mute"
+      >
+        <div className="dock-group object-group" data-shape-row style={groupStyle(activeColor)}>
+          <span className="dock-tag" style={{ "--tag": activeColor } as CSSProperties}>Select</span>
+          {specs.map((spec, index) => {
+            const isSelected = slot === index;
+            const color = instrumentHex(spec.instrument);
+            return (
+              <span key={`${index}-${spec.shape}`} className="contents" data-vol-hold={index}>
+                <NeonKey
+                  id={`power-${index}`}
+                  label={
+                    isSelected
+                      ? `${shapeName(spec.shape)} ${index + 1} selected (${voiceName(spec.instrument)}). Tap again to ${spec.on ? "mute" : "unmute"}, hold for volume, or drag off to remove.`
+                      : `Select ${shapeName(spec.shape)} ${index + 1} (${voiceName(spec.instrument)}) to change its voice, size, or volume.`
+                  }
+                  color={color}
+                  on={isSelected && spec.on}
+                  selected={isSelected}
+                  extraClass={"shape-btn" + (spec.on ? "" : " is-muted")}
+                  onClick={() => onShape(index)}
+                  onPointerDown={beginMenuDrag(index)}
+                  onPointerMove={moveMenuDrag}
+                  onPointerUp={endMenuDrag}
+                  onPointerCancel={endMenuDrag}
+                >
+                  <span className="shape-index" aria-hidden="true">{index + 1}</span>
+                  <span className={spec.on ? "shape-glyph" : "shape-glyph opacity-35"}>{shapeGlyph(spec.shape)}</span>
+                  {isSelected ? (
+                    <span className="shape-voice-tag" aria-hidden="true">
+                      {spec.on ? voiceName(spec.instrument) : "Off"}
+                    </span>
+                  ) : null}
+                  {pinnedFlags[index] ? <span className="pin-dot" aria-hidden="true" /> : null}
+                </NeonKey>
+              </span>
+            );
+          })}
           {activePinned ? (
             <button
               type="button"
               data-testid="unpin-selected"
-              aria-label={`Release pinned ${shapeName(activeSpec?.shape)}`}
+              aria-label={`Release pinned ${shapeName(activeSpec?.shape)} ${slot + 1}`}
               onClick={() => window.__torus?.unpinAt(slot)}
               className="chip-pill neon-amber"
             >
@@ -2663,96 +2926,168 @@ export function InstrumentApp() {
           ) : null}
           <NeonKey
             id="remove-selected"
-            label={`Remove selected ${shapeName(activeSpec?.shape)}`}
+            label={`Remove selected ${shapeName(activeSpec?.shape)} ${slot + 1}`}
             hue="magenta"
             onClick={() => window.__torus?.removeAt(slot)}
           >
             <Xero name="cross-mark" />
           </NeonKey>
         </div>
+      </ScrollStrip>
+    );
+  };
 
-        <div className="dock-group" style={groupStyle("#c084fc")} role="group" aria-label="Voice for the selected shape">
-          <span className="dock-tag" style={{ "--tag": "#c084fc" } as CSSProperties}>Voice</span>
-          {INSTRUMENTS.map((id) => (
-            <span
-              key={id}
-              className="contents"
-              data-vol-hold={slot}
-              onPointerDown={armVol(slot)}
-              onPointerUp={clearVolArm}
-              onPointerCancel={clearVolArm}
-            >
-              <NeonKey
-                id={`voice-${id}`}
-                label={voiceName(id)}
-                hue={VOICE_HUE[id]}
-                on={activeSpec?.instrument === id}
-                onClick={() => setVoice(id)}
-              >
-                <VoiceIcon id={id} />
-              </NeonKey>
-            </span>
-          ))}
-        </div>
-
-        <div className="dock-group" style={groupStyle("#ffe14a")}>
-          <span className="dock-tag" style={{ "--tag": "#ffe14a" } as CSSProperties}>Vol</span>
-          <NeonKey
-            id={`volume-down-${slot}`}
-            label={`${shapeName(activeSpec?.shape)} quieter`}
-            hue="amber"
-            onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) - 0.15)}
-          >
-            <Xero name="minus" />
-          </NeonKey>
-          <span className="dock-meter" aria-hidden="true">
-            {[0.2, 0.4, 0.6, 0.8, 1].map((mark) => (
-              <span
-                key={mark}
-                className={
-                  "h-0.5 w-full rounded-sm " +
-                  ((activeSpec?.volume ?? 0) >= mark - 0.01 ? "bg-amber shadow-[0_0_6px_#ffe14a]" : "bg-bone/20")
-                }
-              />
-            ))}
+  const renderVoiceRow = () => {
+    const activeSpec = specs[slot];
+    const currentVoice = activeSpec ? activeSpec.instrument : voicePick;
+    const accent = currentVoice ? instrumentHex(currentVoice) : "#c084fc";
+    return (
+      <div className="voice-section" data-testid="voice-section">
+        <div className="voice-row-head" data-testid="voice-target">
+          <span className="voice-target-main">
+            <span className="voice-target-dot" style={{ background: accent, boxShadow: `0 0 8px ${accent}` }} aria-hidden="true" />
+            {activeSpec ? (
+              <>
+                Sound for <strong>{shapeName(activeSpec.shape)} #{slot + 1}</strong>
+                <span className="voice-target-sep" aria-hidden="true">·</span>
+                <span className="voice-target-name" style={{ color: accent }}>{voiceName(activeSpec.instrument)}</span>
+              </>
+            ) : currentVoice ? (
+              <>
+                Next object sound
+                <span className="voice-target-sep" aria-hidden="true">·</span>
+                <span className="voice-target-name" style={{ color: accent }}>{voiceName(currentVoice)}</span>
+              </>
+            ) : (
+              <>Choose a sound <span className="voice-target-sep" aria-hidden="true">·</span> <span className="opacity-80">15 voices</span></>
+            )}
           </span>
-          <NeonKey
-            id={`volume-up-${slot}`}
-            label={`${shapeName(activeSpec?.shape)} louder`}
-            hue="amber"
-            onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) + 0.15)}
-          >
-            <Xero name="plus" />
-          </NeonKey>
+          <span className="voice-row-hint" aria-hidden="true">
+            {activeSpec && specs.length > 1 ? "Tap object above to switch" : voicesOverflow ? "Swipe for more" : ""}
+          </span>
         </div>
+        <ScrollStrip
+          watch={`voices:${INSTRUMENTS.length}:${slot}:${specs.length}:${orientation}:${controlling ? 1 : 0}`}
+          moreLabel="Scroll to more voices"
+          wrapClass="voice-strip-wrap"
+          testId="voice-strip"
+          onOverflowChange={setVoicesOverflow}
+          ariaLabel={
+            activeSpec
+              ? `Voice for ${shapeName(activeSpec.shape)} ${slot + 1} (${INSTRUMENTS.length} sounds)`
+              : `Voice for the next dropped object (${INSTRUMENTS.length} sounds)`
+          }
+        >
+          <div className="dock-group voice-group" style={groupStyle(accent)}>
+            {INSTRUMENTS.map((id) => {
+              const active = currentVoice === id;
+              const color = instrumentHex(id);
+              return (
+                <span
+                  key={id}
+                  className="contents"
+                  data-vol-hold={activeSpec ? slot : undefined}
+                  onPointerDown={activeSpec ? armVol(slot) : undefined}
+                  onPointerUp={activeSpec ? clearVolArm : undefined}
+                  onPointerCancel={activeSpec ? clearVolArm : undefined}
+                >
+                  <button
+                    type="button"
+                    data-testid={`voice-${id}`}
+                    data-voice-active={active ? "true" : "false"}
+                    aria-label={
+                      activeSpec
+                        ? `Set ${shapeName(activeSpec.shape)} ${slot + 1} voice to ${voiceName(id)}`
+                        : `Pre-select ${voiceName(id)} voice`
+                    }
+                    title={voiceName(id)}
+                    aria-pressed={active}
+                    style={keyStyle(color)}
+                    onClick={() => setVoice(id)}
+                    className={"neon-key voice-btn" + (active ? " is-on" : "")}
+                  >
+                    <VoiceIcon id={id} />
+                    <span className="voice-label">{voiceName(id)}</span>
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        </ScrollStrip>
+      </div>
+    );
+  };
 
-        <div className="dock-group" style={groupStyle("#d6ff3a")}>
-          <span className="dock-tag" style={{ "--tag": "#d6ff3a" } as CSSProperties}>Size</span>
-          <NeonKey
-            id="size-down"
-            label={`Shrink the ${shapeName(activeSpec?.shape)}`}
-            hue="lime"
-            onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) - 0.15)}
-          >
-            <Xero name="minus" />
-          </NeonKey>
-          <NeonKey
-            id="size-up"
-            label={`Grow the ${shapeName(activeSpec?.shape)}`}
-            hue="lime"
-            onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) + 0.15)}
-          >
-            <Xero name="plus" />
-          </NeonKey>
+  const renderSizeVolRow = () => {
+    if (specs.length === 0) return null;
+    const activeSpec = specs[slot];
+    return (
+      <ScrollStrip
+        watch={`sv:${specs.length}:${slot}:${orientation}`}
+        moreLabel="Scroll to volume controls"
+        testId="size-vol-row"
+        ariaLabel={`Size and volume for ${shapeName(activeSpec?.shape)} ${slot + 1}`}
+      >
+        <div className="size-vol-pair">
+          <div className="dock-group" data-testid="size-group" style={groupStyle("#d6ff3a")}>
+            <span className="dock-tag" style={{ "--tag": "#d6ff3a" } as CSSProperties}>Size</span>
+            <NeonKey
+              id="size-down"
+              label={`Shrink the ${shapeName(activeSpec?.shape)} ${slot + 1}`}
+              hue="lime"
+              onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) - 0.15)}
+            >
+              <Xero name="minus" />
+            </NeonKey>
+            <NeonKey
+              id="size-up"
+              label={`Grow the ${shapeName(activeSpec?.shape)} ${slot + 1}`}
+              hue="lime"
+              onClick={() => window.__torus?.setScale(slot, (activeSpec?.scale ?? 1) + 0.15)}
+            >
+              <Xero name="plus" />
+            </NeonKey>
+          </div>
+
+          <div className="dock-group" data-testid="vol-group" style={groupStyle("#ffe14a")}>
+            <span className="dock-tag" style={{ "--tag": "#ffe14a" } as CSSProperties}>Vol</span>
+            <NeonKey
+              id={`volume-down-${slot}`}
+              label={`${shapeName(activeSpec?.shape)} ${slot + 1} quieter`}
+              hue="amber"
+              onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) - 0.15)}
+            >
+              <Xero name="minus" />
+            </NeonKey>
+            <span className="dock-meter" aria-hidden="true">
+              {[0.2, 0.4, 0.6, 0.8, 1].map((mark) => (
+                <span
+                  key={mark}
+                  className={
+                    "h-0.5 w-full rounded-sm " +
+                    ((activeSpec?.volume ?? 0) >= mark - 0.01 ? "bg-amber shadow-[0_0_6px_#ffe14a]" : "bg-bone/20")
+                  }
+                />
+              ))}
+            </span>
+            <NeonKey
+              id={`volume-up-${slot}`}
+              label={`${shapeName(activeSpec?.shape)} ${slot + 1} louder`}
+              hue="amber"
+              onClick={() => setVolume(slot, (activeSpec?.volume ?? 0.8) + 0.15)}
+            >
+              <Xero name="plus" />
+            </NeonKey>
+          </div>
         </div>
-      </>
+      </ScrollStrip>
     );
   };
 
   const renderGridControls = () => (
-    <div className="dock-group" style={groupStyle("#c084fc")}>
+    <div className="dock-group grid-group" data-testid="grid-group" style={groupStyle("#c084fc")}>
       {booted ? (
-        <label className="flex items-center gap-0.5 pl-1">
+        <label className="res-slider-wrap">
           <span className="dock-tag" style={{ "--tag": "#c084fc" } as CSSProperties}>
             △{detail}
           </span>
@@ -2773,7 +3108,7 @@ export function InstrumentApp() {
           />
         </label>
       ) : null}
-      <div className="flex items-center gap-0.5" role="group" aria-label="Triangles to merge">
+      <div className="flex flex-none items-center gap-1" role="group" aria-label="Triangles to merge">
         <span className="dock-tag hidden sm:inline" style={{ "--tag": "#c084fc" } as CSSProperties}>Chord</span>
         {([1, 2, 3] as const).map((count) => (
           <NeonKey
@@ -2819,45 +3154,7 @@ export function InstrumentApp() {
         }
       />
 
-      <div className="corner-tools" data-dock>
-        {controlling ? null : (
-          <button
-            type="button"
-            data-testid="mute"
-            aria-pressed={quiet || muted}
-            aria-label={quiet || muted ? "Unmute" : "Mute"}
-            title={quiet || muted ? "Unmute" : "Mute"}
-            onClick={toggleMute}
-            className={"spin-lock is-sound" + (quiet || muted ? " is-on" : "")}
-          >
-            {quiet || muted ? <Xero name="muted-speaker" /> : <Xero name="speaker-high-volume" />}
-          </button>
-        )}
-        <button
-          type="button"
-          data-testid="spin-lock"
-          aria-pressed={spinLocked}
-          aria-label={spinLocked ? "Unlock the spin" : "Lock the spin"}
-          title={spinLocked ? "Unlock spin" : "Lock current spin"}
-          onClick={toggleLock}
-          className={"spin-lock" + (spinLocked ? " is-on" : "")}
-        >
-          {spinLocked ? <Xero name="locked" /> : <Xero name="unlocked" />}
-        </button>
-        {canFs ? (
-          <button
-            type="button"
-            data-testid="fullscreen-toggle"
-            aria-pressed={fsOn}
-            aria-label={fsOn ? "Exit fullscreen" : "Enter fullscreen"}
-            title={fsOn ? "Exit fullscreen" : "Fullscreen"}
-            onClick={toggleFullscreen}
-            className="spin-lock is-subtle"
-          >
-            <FullscreenIcon active={fsOn} />
-          </button>
-        ) : null}
-      </div>
+      {renderTopChrome(controlling)}
 
       {controlling ? null : (
         <div className="pointer-events-none absolute top-1/2 right-2 z-10 flex -translate-y-1/2 flex-col gap-1" aria-hidden="true">
@@ -2882,32 +3179,6 @@ export function InstrumentApp() {
           onPointerDown={() => unlockRef.current(false)}
         >
           <div className="hand-grid">
-            <div className="hand-bar">
-              <span className="hand-badge" data-testid="hand-badge" data-via={linkVia ?? ""}>
-                <span className="inline-block size-2 rounded-full bg-lime shadow-[0_0_8px_#d6ff3a]" />
-                Linked · {code}
-                {linkVia === "direct" ? " · Direct" : linkVia === "relay" ? " · Relay" : ""}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="hand-recenter"
-                  onClick={() => window.__torus?.recenter()}
-                  className="hand-exit"
-                >
-                  Recenter
-                </button>
-                <button
-                  type="button"
-                  data-testid="play-solo"
-                  onClick={playSolo}
-                  className="hand-exit"
-                >
-                  Play solo
-                </button>
-              </div>
-            </div>
-
             <div data-hand-surface data-testid="hand-surface" className="hand-surface">
               <div className="hand-surface-ring" />
               <div ref={noteRef} data-testid="notes" className="hand-notes" />
@@ -2917,10 +3188,17 @@ export function InstrumentApp() {
             </div>
 
             <div className="hand-controls">
-              <div className="flex flex-wrap items-center justify-center gap-2">{renderSession(true)}</div>
-              {renderAdds(true)}
-              {specs.length > 0 ? <div className="flex flex-wrap items-center justify-center gap-1.5">{renderShapeControls()}</div> : null}
-              {renderGridControls()}
+              <div className="shape-meta-rows">
+                {renderObjectRow()}
+                {renderSizeVolRow()}
+              </div>
+              {renderVoiceRow()}
+              <div className="dock-primary">
+                {renderGridControls()}
+                <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
+                  {renderAdds(true)}
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -2932,78 +3210,44 @@ export function InstrumentApp() {
             className="note-readout pointer-events-none absolute inset-x-14 z-10 truncate text-center font-display text-2xl font-semibold tracking-wide sm:text-3xl"
           />
 
-          <header data-dock className={"chrome-top" + (canFs ? " has-fs" : "")}>
-            <div className="chrome-top-row">{renderSession(false)}</div>
-            {audioLocked ? (
-              <button
-                type="button"
-                data-testid="enable-sound"
-                onClick={() => unlockRef.current(false)}
-                className="pointer-events-auto mt-1.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-lime/70 bg-ink/90 px-3.5 py-1 text-xs font-semibold tracking-wide text-lime shadow-[0_0_16px_rgba(214,255,58,0.28)]"
-              >
-                <Xero name="speaker-high-volume" />
-                Tap to enable sound
-              </button>
-            ) : null}
-            {tiltNotice ? (
-              <p role="status" className="mt-1.5 inline-block rounded-full border border-amber/60 bg-ink/90 px-3 py-1 text-xs text-amber">
-                {tiltNotice}
-              </p>
-            ) : null}
-          </header>
+          <div className="zoom-rail" data-dock role="group" aria-label="Zoom">
+            <button
+              type="button"
+              data-testid="zoom-out"
+              aria-label="Zoom out"
+              title="Zoom out (-)"
+              className="rail-btn"
+              {...holdZoomProps(-1)}
+            >
+              <Xero name="minus" />
+            </button>
+            <button
+              type="button"
+              data-testid="zoom-in"
+              aria-label="Zoom in"
+              title="Zoom in (+)"
+              className="rail-btn"
+              {...holdZoomProps(1)}
+            >
+              <Xero name="plus" />
+            </button>
+          </div>
 
           <footer data-dock className="chrome-bottom">
             {booted && specs.length === 0 && !showHandCard ? (
               <p data-testid="stage-hint" className="stage-hint">
                 {handheld
-                  ? "Drop a shape below · Tilt or drag · Pinch or + to zoom"
-                  : "Drop a shape below · Drag to spin · Scroll or + to zoom"}
+                  ? "Drop a shape below · Tap it to assign any of the 15 voices"
+                  : "Drop a shape below · Select it to assign any of the 15 voices"}
               </p>
             ) : null}
-            <div className="zoom-rail" data-dock role="group" aria-label="Zoom and view">
-              <button
-                type="button"
-                data-testid="zoom-out"
-                aria-label="Zoom out"
-                title="Zoom out (-)"
-                className="rail-btn"
-                {...holdZoomProps(-1)}
-              >
-                <Xero name="minus" />
-              </button>
-              <button
-                type="button"
-                data-testid="recenter"
-                aria-label="Fit ring and recenter tilt"
-                title="Recenter & recalibrate tilt (0)"
-                className="rail-btn"
-                onClick={() => window.__torus?.recenter()}
-              >
-                <RecenterIcon />
-              </button>
-              <button
-                type="button"
-                data-testid="zoom-in"
-                aria-label="Zoom in"
-                title="Zoom in (+)"
-                className="rail-btn"
-                {...holdZoomProps(1)}
-              >
-                <Xero name="plus" />
-              </button>
+            <div className="shape-meta-rows">
+              {renderObjectRow()}
+              {renderSizeVolRow()}
             </div>
-            {specs.length > 0 ? (
-              <ScrollStrip
-                watch={`${specs.length}:${pinnedFlags[slot] ? 1 : 0}:${orientation}`}
-                moreLabel="Scroll to volume and size controls"
-              >
-                {renderShapeControls()}
-              </ScrollStrip>
-            ) : null}
+            {renderVoiceRow()}
             <div className="dock-primary">
-              <ScrollStrip watch={`${booted ? 1 : 0}:${orientation}`} moreLabel="Scroll to chord controls">
-                {renderGridControls()}
-              </ScrollStrip>
+              {renderGridControls()}
               <div className={"add-corner" + (specs.length === 0 ? " is-inviting" : "")} data-testid="add-tray">
                 {renderAdds(false)}
               </div>
@@ -3031,33 +3275,14 @@ export function InstrumentApp() {
         </div>
       ) : null}
 
-      {showHandCard || (role === "stage" && (linkPhase === "connecting" || pairNote)) || (linked && pairNote) ? (
+      {showHandCard ? (
         <div
           data-testid="pair-status"
-          data-phase={
-            pairNote && linkPhase === "connected"
-              ? "connected"
-              : linkError && !linked
-                ? "error"
-                : "connecting"
-          }
+          data-phase={linkError && !linked ? "error" : "connecting"}
           role="status"
-          className={
-            "pair-status" +
-            (showHandCard ? " is-card" : "") +
-            (pairNote && linkPhase === "connected"
-              ? " is-connected"
-              : linkError && !linked
-                ? " is-error"
-                : " is-connecting")
-          }
+          className={"pair-status is-card" + (linkError && !linked ? " is-error" : " is-connecting")}
         >
-          {pairNote && linkPhase === "connected" ? (
-            <>
-              <span className="pair-status-title">Connected</span>
-              <span>Sound stays on the main screen.</span>
-            </>
-          ) : linkError && !linked ? (
+          {linkError && !linked ? (
             <>
               <span className="pair-status-title">Couldn’t pair{code ? ` (${code})` : ""}</span>
               <span className="text-sm text-bone-dim">{linkError}</span>
@@ -3289,16 +3514,18 @@ export function InstrumentApp() {
               aria-checked={specs[voiceMenu.index]?.instrument === id}
               aria-label={voiceName(id)}
               data-testid={`voice-menu-${id}`}
+              style={keyStyle(instrumentHex(id))}
               onClick={() => {
                 window.__torus?.setInstrument(voiceMenu.index, id);
                 setVoiceMenu(null);
               }}
               className={
-                `neon-key neon-${VOICE_HUE[id]}` +
+                "neon-key voice-btn" +
                 (specs[voiceMenu.index]?.instrument === id ? " is-on" : "")
               }
             >
               <VoiceIcon id={id} />
+              <span className="voice-label">{voiceName(id)}</span>
             </button>
           ))}
           {pinnedFlags[voiceMenu.index] ? (
