@@ -59,6 +59,7 @@ describe("presets catalog", () => {
     const usedPatterns = new Set<string>();
     const usedSpatial = new Set<string>();
     const usedPinnedCols = new Set<number>();
+    const usedTunings = new Set<number>();
     let minScale = Infinity;
     let maxScale = -Infinity;
     let minDetail = Infinity;
@@ -71,11 +72,17 @@ describe("presets catalog", () => {
     let gyroOffCount = 0;
     let gyroOnCount = 0;
     let launchedCount = 0;
+    let customEqCount = 0;
 
     for (const p of PRESETS) {
       usedMerges.add(p.merge);
       usedPatterns.add(p.pattern);
       usedSpatial.add(p.spatial);
+      usedTunings.add(p.a4Hz);
+      assert.ok(p.a4Hz >= 415 && p.a4Hz <= 448, `preset ${p.id} tuning out of musical range: ${p.a4Hz}`);
+      if (Math.abs(p.eq.lowGain) > 0.1 || Math.abs(p.eq.midGain) > 0.1 || Math.abs(p.eq.highGain) > 0.1) {
+        customEqCount += 1;
+      }
       if (p.gyro) {
         gyroOnCount += 1;
         assert.ok(p.tags.includes("Tilt On"), `gyro-enabled preset ${p.id} should display Tilt On tag`);
@@ -123,6 +130,9 @@ describe("presets catalog", () => {
     assert.ok(gyroOnCount >= 2 && gyroOnCount <= 4, `expected 2-4 Tilt On showcase demos, got ${gyroOnCount}`);
     assert.equal(usedPinnedCols.size, 12, "all 12 Circle-of-Fifths columns should be anchored across demos");
     assert.ok(launchedCount >= 40, `expected energetic tangential launches across demos, got ${launchedCount}`);
+    assert.ok(usedTunings.has(432), "432 Hz default concert pitch should anchor presets");
+    assert.ok(usedTunings.size >= 5, `expected diverse concert pitches across presets, got ${usedTunings.size}`);
+    assert.equal(customEqCount, 20, "every preset should leverage tailored 3-band EQ");
   });
 
   it("places every pinned musical cell on the exact intended Circle-of-Fifths note inside the glass", () => {
@@ -235,6 +245,8 @@ describe("presets catalog", () => {
         pose: { yaw: 0.4, pitch: 1.2, roll: 0.15, lift: 0, vy: 0.5, vp: 0.3 },
         zoomRatio: 0.85,
         spatial: "inside",
+        a4Hz: 444,
+        eq: { enabled: true, lowGain: 4, lowFreq: 95, midGain: -2, midFreq: 800, midQ: 1.1, highGain: 5, highFreq: 7000 },
         probes: [
           { shape: "box", instrument: "organ", scale: 1.3, volume: 0.75, on: true, pinned: true, u: 0.5, v: 1.4 },
           { shape: "sphere", instrument: "harp", scale: 0.7, volume: 0.85, on: true, pinned: false, u: 3.1, v: 1.6 },
@@ -243,8 +255,12 @@ describe("presets catalog", () => {
     });
     assert.equal(custom.custom, true);
     assert.equal(custom.gyro, true);
+    assert.equal(custom.a4Hz, 444);
+    assert.equal(custom.eq.highGain, 5);
     assert.ok(custom.id.startsWith("custom-"));
     assert.ok(custom.tags.includes("1 Pinned"));
+    assert.ok(custom.tags.includes("444 Hz"));
+    assert.ok(custom.tags.includes("Custom EQ"));
     assert.ok(custom.tags.includes("Figure-8"));
     assert.ok(custom.tags.includes("Tilt On"));
     assert.ok(custom.tags.includes("3D Inside"));
@@ -255,6 +271,8 @@ describe("presets catalog", () => {
     assert.equal(loaded.length, 1);
     assert.equal(loaded[0]?.name, "Midnight Glass");
     assert.equal(loaded[0]?.gyro, true);
+    assert.equal(loaded[0]?.a4Hz, 444);
+    assert.equal(loaded[0]?.eq.lowGain, 4);
     assert.equal(loaded[0]?.probes.length, 2);
     assert.equal(loaded[0]?.probes[0]?.pinned, true);
 

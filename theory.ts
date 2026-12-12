@@ -223,8 +223,33 @@ export function pitchAt(
   return { fifth, pc, band, midi };
 }
 
-export function midiToHz(midi: number): number {
-  return 440 * 2 ** ((midi - 69) / 12);
+export const DEFAULT_A4_HZ = 432;
+export const STANDARD_A4_HZ = 440;
+export const MIN_A4_HZ = 392;
+export const MAX_A4_HZ = 480;
+
+export const TUNING_PRESETS: ReadonlyArray<{ hz: number; label: string; note: string }> = [
+  { hz: 415, label: "415 Hz", note: "Baroque" },
+  { hz: 432, label: "432 Hz", note: "Verdi · Default" },
+  { hz: 440, label: "440 Hz", note: "ISO Standard" },
+  { hz: 444, label: "444 Hz", note: "C5 = 528 Hz" },
+  { hz: 448, label: "448 Hz", note: "Symphonic" },
+];
+
+export function clampA4Hz(hz: number): number {
+  if (!Number.isFinite(hz)) return DEFAULT_A4_HZ;
+  const clamped = Math.min(MAX_A4_HZ, Math.max(MIN_A4_HZ, hz));
+  return Math.round(clamped * 10) / 10;
+}
+
+export function centsBetweenHz(hz: number, refHz = STANDARD_A4_HZ): number {
+  if (!Number.isFinite(hz) || hz <= 0 || !Number.isFinite(refHz) || refHz <= 0) return 0;
+  return 1200 * Math.log2(hz / refHz);
+}
+
+export function midiToHz(midi: number, a4Hz = STANDARD_A4_HZ): number {
+  const ref = Number.isFinite(a4Hz) && a4Hz > 0 ? a4Hz : STANDARD_A4_HZ;
+  return ref * 2 ** ((midi - 69) / 12);
 }
 
 export function noteName(pc: number): string {

@@ -1,4 +1,4 @@
-import { midiToHz } from "./theory.ts";
+import { clampA4Hz, DEFAULT_A4_HZ, midiToHz } from "./theory.ts";
 import type { InstrumentId } from "./types.ts";
 
 export const SPATIAL_MODES = ["wide", "inside", "off"] as const;
@@ -9,12 +9,197 @@ export function isSpatialMode(value: unknown): value is SpatialMode {
   return typeof value === "string" && (SPATIAL_MODES as readonly string[]).includes(value);
 }
 
+export type EqSettings = {
+  enabled: boolean;
+  /** Low-shelf gain in dB (-12..+12). */
+  lowGain: number;
+  /** Low-shelf corner frequency in Hz (40..400). */
+  lowFreq: number;
+  /** Mid peaking gain in dB (-12..+12). */
+  midGain: number;
+  /** Mid peaking center frequency in Hz (250..4000). */
+  midFreq: number;
+  /** Mid peaking quality factor / bandwidth (0.4..4.0). */
+  midQ: number;
+  /** High-shelf gain in dB (-12..+12). */
+  highGain: number;
+  /** High-shelf corner frequency in Hz (2000..14000). */
+  highFreq: number;
+};
+
+export const EQ_LIMITS = {
+  gainMin: -12,
+  gainMax: 12,
+  lowFreqMin: 40,
+  lowFreqMax: 400,
+  midFreqMin: 250,
+  midFreqMax: 4000,
+  midQMin: 0.4,
+  midQMax: 4.0,
+  highFreqMin: 2000,
+  highFreqMax: 14000,
+} as const;
+
+export const DEFAULT_EQ: Readonly<EqSettings> = {
+  enabled: true,
+  lowGain: 0,
+  lowFreq: 120,
+  midGain: 0,
+  midFreq: 1000,
+  midQ: 1.0,
+  highGain: 0,
+  highFreq: 5200,
+};
+
+export const EQ_CURVE_PRESETS: ReadonlyArray<{ id: string; label: string; eq: EqSettings }> = [
+  { id: "flat", label: "Flat", eq: { ...DEFAULT_EQ } },
+  {
+    id: "warm-432",
+    label: "Warm 432",
+    eq: { enabled: true, lowGain: 3.5, lowFreq: 110, midGain: -1.5, midFreq: 680, midQ: 0.9, highGain: 2.0, highFreq: 7200 },
+  },
+  {
+    id: "deep-sub",
+    label: "Deep Sub",
+    eq: { enabled: true, lowGain: 6.0, lowFreq: 82, midGain: -2.5, midFreq: 480, midQ: 1.1, highGain: 1.0, highFreq: 6200 },
+  },
+  {
+    id: "crystal-air",
+    label: "Crystal Air",
+    eq: { enabled: true, lowGain: -1.5, lowFreq: 100, midGain: 1.0, midFreq: 2200, midQ: 0.85, highGain: 5.5, highFreq: 6800 },
+  },
+  {
+    id: "velvet-scoop",
+    label: "Velvet Scoop",
+    eq: { enabled: true, lowGain: 4.0, lowFreq: 130, midGain: -4.0, midFreq: 950, midQ: 0.95, highGain: 4.0, highFreq: 5400 },
+  },
+  {
+    id: "focus-mid",
+    label: "Focus Mid",
+    eq: { enabled: true, lowGain: -2.0, lowFreq: 115, midGain: 4.5, midFreq: 1450, midQ: 1.25, highGain: -1.0, highFreq: 6500 },
+  },
+];
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function clampEq(input?: Partial<EqSettings> | null): EqSettings {
+  const src = input ?? {};
+  const enabled = src.enabled !== false;
+  const lowGain = round1(clamp(typeof src.lowGain === "number" ? src.lowGain : DEFAULT_EQ.lowGain, EQ_LIMITS.gainMin, EQ_LIMITS.gainMax));
+  const lowFreq = Math.round(clamp(typeof src.lowFreq === "number" ? src.lowFreq : DEFAULT_EQ.lowFreq, EQ_LIMITS.lowFreqMin, EQ_LIMITS.lowFreqMax));
+  const midGain = round1(clamp(typeof src.midGain === "number" ? src.midGain : DEFAULT_EQ.midGain, EQ_LIMITS.gainMin, EQ_LIMITS.gainMax));
+  const midFreq = Math.round(clamp(typeof src.midFreq === "number" ? src.midFreq : DEFAULT_EQ.midFreq, EQ_LIMITS.midFreqMin, EQ_LIMITS.midFreqMax));
+  const midQ = round2(clamp(typeof src.midQ === "number" ? src.midQ : DEFAULT_EQ.midQ, EQ_LIMITS.midQMin, EQ_LIMITS.midQMax));
+  const highGain = round1(clamp(typeof src.highGain === "number" ? src.highGain : DEFAULT_EQ.highGain, EQ_LIMITS.gainMin, EQ_LIMITS.gainMax));
+  const highFreq = Math.round(clamp(typeof src.highFreq === "number" ? src.highFreq : DEFAULT_EQ.highFreq, EQ_LIMITS.highFreqMin, EQ_LIMITS.highFreqMax));
+  return { enabled, lowGain, lowFreq, midGain, midFreq, midQ, highGain, highFreq };
+}
+
+export function eqIsFlat(eq: EqSettings): boolean {
+  if (!eq.enabled) return true;
+  return Math.abs(eq.lowGain) < 0.05 && Math.abs(eq.midGain) < 0.05 && Math.abs(eq.highGain) < 0.05;
+}
+
+export function eqEquals(a: EqSettings, b: EqSettings): boolean {
+  return (
+    a.enabled === b.enabled &&
+    Math.abs(a.lowGain - b.lowGain) < 0.05 &&
+    Math.abs(a.lowFreq - b.lowFreq) < 1 &&
+    Math.abs(a.midGain - b.midGain) < 0.05 &&
+    Math.abs(a.midFreq - b.midFreq) < 1 &&
+    Math.abs(a.midQ - b.midQ) < 0.02 &&
+    Math.abs(a.highGain - b.highGain) < 0.05 &&
+    Math.abs(a.highFreq - b.highFreq) < 1
+  );
+}
+
+/** Evaluate exact Audio EQ Cookbook biquad magnitude response in dB at `freqHz`. */
+function biquadDbAt(
+  type: "lowshelf" | "peaking" | "highshelf",
+  centerHz: number,
+  gainDb: number,
+  q: number,
+  freqHz: number,
+  sampleRate: number,
+): number {
+  if (Math.abs(gainDb) < 1e-4) return 0;
+  const fs = Math.max(8000, sampleRate);
+  const f0 = Math.min(fs * 0.48, Math.max(10, centerHz));
+  const w0 = (2 * Math.PI * f0) / fs;
+  const cosW0 = Math.cos(w0);
+  const sinW0 = Math.sin(w0);
+  const A = Math.pow(10, gainDb / 40);
+  let b0 = 1;
+  let b1 = 0;
+  let b2 = 0;
+  let a0 = 1;
+  let a1 = 0;
+  let a2 = 0;
+  if (type === "peaking") {
+    const alpha = sinW0 / (2 * Math.max(0.1, q));
+    b0 = 1 + alpha * A;
+    b1 = -2 * cosW0;
+    b2 = 1 - alpha * A;
+    a0 = 1 + alpha / A;
+    a1 = -2 * cosW0;
+    a2 = 1 - alpha / A;
+  } else if (type === "lowshelf") {
+    const alpha = sinW0 * Math.SQRT1_2;
+    const twoSqrtA = 2 * Math.sqrt(A) * alpha;
+    b0 = A * (A + 1 - (A - 1) * cosW0 + twoSqrtA);
+    b1 = 2 * A * (A - 1 - (A + 1) * cosW0);
+    b2 = A * (A + 1 - (A - 1) * cosW0 - twoSqrtA);
+    a0 = A + 1 + (A - 1) * cosW0 + twoSqrtA;
+    a1 = -2 * (A - 1 + (A + 1) * cosW0);
+    a2 = A + 1 + (A - 1) * cosW0 - twoSqrtA;
+  } else {
+    const alpha = sinW0 * Math.SQRT1_2;
+    const twoSqrtA = 2 * Math.sqrt(A) * alpha;
+    b0 = A * (A + 1 + (A - 1) * cosW0 + twoSqrtA);
+    b1 = -2 * A * (A - 1 + (A + 1) * cosW0);
+    b2 = A * (A + 1 + (A - 1) * cosW0 - twoSqrtA);
+    a0 = A + 1 - (A - 1) * cosW0 + twoSqrtA;
+    a1 = 2 * (A - 1 - (A + 1) * cosW0);
+    a2 = A + 1 - (A - 1) * cosW0 - twoSqrtA;
+  }
+  const w = (2 * Math.PI * Math.min(fs * 0.495, Math.max(5, freqHz))) / fs;
+  const c1 = Math.cos(w);
+  const s1 = Math.sin(w);
+  const c2 = Math.cos(2 * w);
+  const s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2;
+  const ni = -(b1 * s1 + b2 * s2);
+  const dr = a0 + a1 * c1 + a2 * c2;
+  const di = -(a1 * s1 + a2 * s2);
+  const magSq = (nr * nr + ni * ni) / Math.max(1e-18, dr * dr + di * di);
+  return 10 * Math.log10(Math.max(1e-12, magSq));
+}
+
+export function eqResponseDbAt(
+  freqHz: number,
+  eq: EqSettings,
+  sampleRate = 48000,
+): { lowDb: number; midDb: number; highDb: number; totalDb: number } {
+  if (!eq.enabled) return { lowDb: 0, midDb: 0, highDb: 0, totalDb: 0 };
+  const lowDb = biquadDbAt("lowshelf", eq.lowFreq, eq.lowGain, 0.707, freqHz, sampleRate);
+  const midDb = biquadDbAt("peaking", eq.midFreq, eq.midGain, eq.midQ, freqHz, sampleRate);
+  const highDb = biquadDbAt("highshelf", eq.highFreq, eq.highGain, 0.707, freqHz, sampleRate);
+  return { lowDb, midDb, highDb, totalDb: lowDb + midDb + highDb };
+}
+
 export type Vec3Point = { x: number; y: number; z: number };
 
 type Layer = {
   bus: GainNode;
   slotGains: GainNode[];
   groups: OscillatorNode[][];
+  midis: number[];
   octave: number;
   baseShareGain: number;
 };
@@ -555,6 +740,11 @@ export class SpatialEngine {
   private sceneGain: GainNode | null = null;
   private dcFilter: BiquadFilterNode | null = null;
   private presenceFilter: BiquadFilterNode | null = null;
+  private eqLow: BiquadFilterNode | null = null;
+  private eqMid: BiquadFilterNode | null = null;
+  private eqHigh: BiquadFilterNode | null = null;
+  private ceilingNode: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private reverbIn: GainNode | null = null;
   private reverbReturn: GainNode | null = null;
   private previewState: { layer: Layer; filter: BiquadFilterNode; wet: GainNode | null; timer: number } | null = null;
@@ -566,6 +756,8 @@ export class SpatialEngine {
   private hd = true;
   private mobile = false;
   private spatialMode: SpatialMode = "wide";
+  private a4Hz = DEFAULT_A4_HZ;
+  private eq: EqSettings = { ...DEFAULT_EQ };
   private cameraDist = 12;
   private fitDist = 12;
   private listenerPos: Vec3Point = { x: 0, y: 0.38, z: 3.2 };
@@ -579,6 +771,92 @@ export class SpatialEngine {
 
   getSpatialMode(): SpatialMode {
     return this.spatialMode;
+  }
+
+  getA4Hz(): number {
+    return this.a4Hz;
+  }
+
+  /** Smoothly shift concert pitch (A4 reference, default 432 Hz) across every sounding voice with zero clicks. */
+  setA4Hz(hz: number): void {
+    const next = clampA4Hz(hz);
+    if (Math.abs(next - this.a4Hz) < 0.01) return;
+    this.a4Hz = next;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const glideLayer = (layer: Layer | null) => {
+      if (!layer) return;
+      for (let i = 0; i < layer.groups.length; i++) {
+        const group = layer.groups[i];
+        const midi = layer.midis[i];
+        if (!group || midi === undefined) continue;
+        const targetHz = Math.max(20, midiToHz(midi, this.a4Hz) * layer.octave);
+        for (const osc of group) smoothParam(osc.frequency, targetHz, now, 0.028);
+      }
+    };
+    for (const voice of this.voices) glideLayer(voice.layer);
+    if (this.previewState) glideLayer(this.previewState.layer);
+  }
+
+  getEq(): EqSettings {
+    return { ...this.eq };
+  }
+
+  /** Smoothly update 3-band sweepable parametric EQ (lowshelf / mid peaking / highshelf) with zero clicks. */
+  setEq(next: Partial<EqSettings>): void {
+    const clamped = clampEq({ ...this.eq, ...next });
+    this.eq = clamped;
+    this.applyEqParams(false);
+  }
+
+  private applyEqParams(immediate: boolean): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.eqLow || !this.eqMid || !this.eqHigh) return;
+    const eq = this.eq;
+    const lowGain = eq.enabled ? eq.lowGain : 0;
+    const midGain = eq.enabled ? eq.midGain : 0;
+    const highGain = eq.enabled ? eq.highGain : 0;
+    if (immediate) {
+      this.eqLow.frequency.value = eq.lowFreq;
+      this.eqLow.gain.value = lowGain;
+      this.eqMid.frequency.value = eq.midFreq;
+      this.eqMid.Q.value = eq.midQ;
+      this.eqMid.gain.value = midGain;
+      this.eqHigh.frequency.value = eq.highFreq;
+      this.eqHigh.gain.value = highGain;
+      return;
+    }
+    const now = ctx.currentTime;
+    smoothParam(this.eqLow.frequency, eq.lowFreq, now, 0.035);
+    smoothParam(this.eqLow.gain, lowGain, now, 0.035);
+    smoothParam(this.eqMid.frequency, eq.midFreq, now, 0.035);
+    smoothParam(this.eqMid.Q, eq.midQ, now, 0.035);
+    smoothParam(this.eqMid.gain, midGain, now, 0.035);
+    smoothParam(this.eqHigh.frequency, eq.highFreq, now, 0.035);
+    smoothParam(this.eqHigh.gain, highGain, now, 0.035);
+  }
+
+  /** Lazily attach a side-tap FFT analyser when the Advanced EQ scope is visible. */
+  getSpectrum(out: Uint8Array<ArrayBuffer>): boolean {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || !this.ceilingNode) return false;
+    if (!this.analyser && typeof ctx.createAnalyser === "function") {
+      try {
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.82;
+        analyser.minDecibels = -88;
+        analyser.maxDecibels = -12;
+        this.ceilingNode.connect(analyser);
+        this.analyser = analyser;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.analyser) return false;
+    this.analyser.getByteFrequencyData(out);
+    return true;
   }
 
   setSpatialMode(mode: SpatialMode): void {
@@ -714,6 +992,17 @@ export class SpatialEngine {
       this.dcFilter = dc;
       this.presenceFilter = presence;
 
+      const eqLow = ctx.createBiquadFilter();
+      eqLow.type = "lowshelf";
+      const eqMid = ctx.createBiquadFilter();
+      eqMid.type = "peaking";
+      const eqHigh = ctx.createBiquadFilter();
+      eqHigh.type = "highshelf";
+      this.eqLow = eqLow;
+      this.eqMid = eqMid;
+      this.eqHigh = eqHigh;
+      this.applyEqParams(true);
+
       const glue = ctx.createDynamicsCompressor();
       glue.threshold.value = -16;
       glue.knee.value = 16;
@@ -730,12 +1019,16 @@ export class SpatialEngine {
 
       const ceiling = ctx.createGain();
       ceiling.gain.value = staging.ceilingGain;
+      this.ceilingNode = ceiling;
       const sceneGain = ctx.createGain();
       sceneGain.gain.value = this.pendingFadeInSec ? 0.0001 : 1;
       master.connect(sceneGain);
       sceneGain.connect(dc);
       dc.connect(presence);
-      presence.connect(glue);
+      presence.connect(eqLow);
+      eqLow.connect(eqMid);
+      eqMid.connect(eqHigh);
+      eqHigh.connect(glue);
       glue.connect(limiter);
       limiter.connect(ceiling);
       ceiling.connect(ctx.destination);
@@ -994,12 +1287,14 @@ export class SpatialEngine {
     const slotCount = reserveChordSlots && midis.length > 1 ? Math.max(3, midis.length) : midis.length;
     const slotGains: GainNode[] = [];
     const groups: OscillatorNode[][] = [];
+    const slotMidis: number[] = [];
     const now = ctx.currentTime;
     const fallbackMidi = midis[0] ?? 62;
     for (let s = 0; s < slotCount; s++) {
       const active = s < midis.length;
       const midi = midis[s] ?? fallbackMidi;
-      const hz = Math.max(20, midiToHz(midi) * octave);
+      slotMidis.push(midi);
+      const hz = Math.max(20, midiToHz(midi, this.a4Hz) * octave);
       const slotGain = ctx.createGain();
       slotGain.gain.setValueAtTime(active ? activeShare : 0, now);
       slotGain.connect(bus);
@@ -1016,7 +1311,7 @@ export class SpatialEngine {
       }
       groups.push(group);
     }
-    return { bus, slotGains, groups, octave, baseShareGain };
+    return { bus, slotGains, groups, midis: slotMidis, octave, baseShareGain };
   }
 
   /**
@@ -1033,7 +1328,9 @@ export class SpatialEngine {
       const slotGain = layer.slotGains[i];
       if (!group || !slotGain) continue;
       if (i < midis.length) {
-        const hz = Math.max(20, midiToHz(midis[i]!) * layer.octave);
+        const midi = midis[i]!;
+        layer.midis[i] = midi;
+        const hz = Math.max(20, midiToHz(midi, this.a4Hz) * layer.octave);
         for (const osc of group) {
           smoothParam(osc.frequency, hz, now, 0.022);
         }
@@ -1263,6 +1560,11 @@ export class SpatialEngine {
     this.sceneGain = null;
     this.dcFilter = null;
     this.presenceFilter = null;
+    this.eqLow = null;
+    this.eqMid = null;
+    this.eqHigh = null;
+    this.ceilingNode = null;
+    this.analyser = null;
     this.reverbIn = null;
     this.reverbReturn = null;
     this.waves.clear();

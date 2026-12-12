@@ -1,8 +1,22 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import QRCode from "qrcode";
-import { isCompactSpeakerDevice, isSpatialMode, SPATIAL_MODES, SpatialEngine, type SpatialMode } from "./audio";
+import {
+  clampEq,
+  DEFAULT_EQ,
+  EQ_CURVE_PRESETS,
+  EQ_LIMITS,
+  eqEquals,
+  eqIsFlat,
+  isCompactSpeakerDevice,
+  isSpatialMode,
+  SPATIAL_MODES,
+  SpatialEngine,
+  type EqSettings,
+  type SpatialMode,
+} from "./audio";
 import type { CavityWorld } from "./cavity";
+import { EqCurveGraph, formatDb, formatFreq } from "./eq-graph";
 import { HandRig, liftFromDrag, rollFromTwist } from "./gestures";
 import {
   angDiff,
@@ -70,6 +84,11 @@ import {
 } from "./pairing";
 import { decodeState, encodeState, specsFromWire, type WireState } from "./protocol";
 import {
+  buildShareUrl,
+  parseShareFromLocation,
+  type ShareableSetup,
+} from "./share";
+import {
   fullscreenActive,
   heldAngle,
   homePoseForViewport,
@@ -78,11 +97,17 @@ import {
   orientationMode,
 } from "./stage";
 import {
+  centsBetweenHz,
+  clampA4Hz,
   clampDetail,
   clampMerge,
+  DEFAULT_A4_HZ,
   gridFromDetail,
+  MAX_A4_HZ,
   mergedNotes,
   midiLabel,
+  MIN_A4_HZ,
+  TUNING_PRESETS,
   type MergeCount,
   type TriId,
 } from "./theory";
@@ -163,9 +188,18 @@ type TorusHandle = {
   getSpatialMode?: () => SpatialMode;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
   applyPreset?: (presetOrId: string | TorusPreset) => void;
+  applyShareSetup?: (setup: ShareableSetup) => void;
   snapshotSetup?: () => LiveSetupSnapshot | null;
   getPattern?: () => MotionPattern;
   getSceneGain?: () => number;
+  getA4Hz?: () => number;
+  setA4Hz?: (hz: number) => void;
+  getEq?: () => EqSettings;
+  setEq?: (patch: Partial<EqSettings>) => void;
+  getSpectrum?: (out: Uint8Array<ArrayBuffer>) => boolean;
+  getSampleRate?: () => number;
+  getShareUrl?: () => string;
+  markModified?: () => void;
 };
 
 declare global {
@@ -385,6 +419,17 @@ function GitHubIcon() {
   );
 }
 
+function ShareLinkIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
+      <circle cx="18" cy="5" r="2.6" />
+      <circle cx="6" cy="12" r="2.6" />
+      <circle cx="18" cy="19" r="2.6" />
+      <path d="m8.3 10.7 7.4-4.4M8.3 13.3l7.4 4.4" />
+    </svg>
+  );
+}
+
 function ChevronIcon({ dir }: { dir: "left" | "right" }) {
   return (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="ui-ico" aria-hidden="true">
@@ -592,10 +637,20 @@ export function InstrumentApp() {
   const [detail, setDetail] = useState(6);
   const [slot, setSlot] = useState(0);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [infoTab, setInfoTab] = useState<"presets" | "guide">("presets");
+  const [infoTab, setInfoTab] = useState<"presets" | "advanced" | "guide">("presets");
   const [presetTier, setPresetTier] = useState<"all" | PresetTier>("all");
   const [morePopular, setMorePopular] = useState(false);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const activePresetIdRef = useRef<string | null>(null);
+  activePresetIdRef.current = activePresetId;
+  const [presetModified, setPresetModified] = useState(false);
+  const presetModifiedRef = useRef(false);
+  const [a4Hz, setA4Hz] = useState<number>(DEFAULT_A4_HZ);
+  const a4HzRef = useRef<number>(DEFAULT_A4_HZ);
+  const [eq, setEq] = useState<EqSettings>(() => ({ ...DEFAULT_EQ }));
+  const eqRef = useRef<EqSettings>({ ...DEFAULT_EQ });
+  const [shareUrl, setShareUrl] = useState("");
+  const [copiedShare, setCopiedShare] = useState(false);
   const [presetCounts, setPresetCounts] = useState<PresetPlayCounts>(() => loadPresetCounts());
   const [globalPopular, setGlobalPopular] = useState<PresetPlayCounts>({});
   const [globalTotalPlays, setGlobalTotalPlays] = useState(0);
@@ -854,6 +909,33 @@ export function InstrumentApp() {
     const id = window.setTimeout(() => setCopiedLink(false), 2000);
     return () => window.clearTimeout(id);
   }, [copiedLink]);
+
+  useEffect(() => {
+    if (!copiedShare) return;
+    const id = window.setTimeout(() => setCopiedShare(false), 2200);
+    return () => window.clearTimeout(id);
+  }, [copiedShare]);
+
+  useEffect(() => {
+    if (!booted) return;
+    const live = window.__torus?.getShareUrl?.();
+    if (live) setShareUrl(live);
+  }, [
+    booted,
+    infoOpen,
+    infoTab,
+    specs,
+    pinnedFlags,
+    detail,
+    merge,
+    spinLocked,
+    spatial,
+    gyroState,
+    a4Hz,
+    eq,
+    activePresetId,
+    presetModified,
+  ]);
 
   useEffect(() => {
     if (joinedRef.current) return;
@@ -1990,7 +2072,6 @@ export function InstrumentApp() {
 
       const nextAudioLocked =
         roleRef.current !== "hand" &&
-        linkedRef.current &&
         specsRef.current.length > 0 &&
         !effectiveMute &&
         !audio.isRunning();
@@ -2004,6 +2085,107 @@ export function InstrumentApp() {
         room.broadcast(encodeState(buildWireState(display)));
       }
       raf = requestAnimationFrame(frame);
+    };
+
+    let urlSyncTimer: number | null = null;
+
+    const buildShareableSnapshot = (): ShareableSetup => {
+      const list = specsRef.current;
+      const fit = view ? view.fitDistance(orbit) : 12;
+      const dist = view ? view.distance() : fit;
+      const builtinSlug =
+        activePresetIdRef.current && isBuiltinPresetId(activePresetIdRef.current)
+          ? activePresetIdRef.current
+          : null;
+      return {
+        presetId: builtinSlug,
+        detail: detailRef.current,
+        merge: mergeRef.current,
+        spinLocked: spinLockRef.current,
+        gyro: gyroEnabled && gyroStateLocal === "on",
+        pattern: activePattern,
+        pose: {
+          yaw: spin.yaw,
+          pitch: spin.pitch,
+          roll: userRoll,
+          lift,
+          vy: activePattern !== "steady" ? patternBase.vy : spin.vy,
+          vp: activePattern !== "steady" ? patternBase.vp : spin.vp,
+        },
+        zoomRatio: fit > 0 ? dist / fit : 1,
+        spatial: spatialRef.current,
+        a4Hz: a4HzRef.current,
+        eq: { ...eqRef.current },
+        probes: list.map((spec, i) => ({
+          shape: spec.shape,
+          instrument: spec.instrument,
+          scale: spec.scale,
+          volume: spec.volume,
+          on: spec.on,
+          pinned: parked[i] !== null && parked[i] !== undefined,
+          u: bodies[i]?.u ?? Math.PI / 2,
+          v: bodies[i]?.v ?? Math.PI / 2,
+        })),
+      };
+    };
+
+    const buildLiveShareUrl = (stripPairing = true): string => {
+      const builtinSlug =
+        activePresetIdRef.current && isBuiltinPresetId(activePresetIdRef.current)
+          ? activePresetIdRef.current
+          : null;
+      return buildShareUrl(window.location.href, {
+        presetId: builtinSlug,
+        setup: buildShareableSnapshot(),
+        customModified: presetModifiedRef.current,
+        stripPairing,
+      });
+    };
+
+    const syncAddressBarNow = () => {
+      if (disposed || roleRef.current === "hand" || roleRef.current === "ear") return;
+      try {
+        const nextBar = buildLiveShareUrl(false);
+        if (nextBar !== window.location.href) {
+          window.history.replaceState(null, "", nextBar);
+        }
+      } catch {
+        /* ignore restricted history contexts */
+      }
+      setShareUrl(buildLiveShareUrl(true));
+    };
+
+    const scheduleUrlSync = () => {
+      if (disposed) return;
+      if (urlSyncTimer !== null) window.clearTimeout(urlSyncTimer);
+      urlSyncTimer = window.setTimeout(() => {
+        urlSyncTimer = null;
+        syncAddressBarNow();
+      }, 240);
+    };
+
+    const markModified = () => {
+      if (!presetModifiedRef.current) {
+        presetModifiedRef.current = true;
+        setPresetModified(true);
+      }
+      scheduleUrlSync();
+    };
+
+    const applyA4Hz = (hz: number, mark = true) => {
+      const clean = clampA4Hz(hz);
+      a4HzRef.current = clean;
+      audio.setA4Hz(clean);
+      setA4Hz(clean);
+      if (mark) markModified();
+    };
+
+    const applyEq = (patch: Partial<EqSettings>, mark = true) => {
+      const next = clampEq({ ...eqRef.current, ...patch });
+      eqRef.current = next;
+      audio.setEq(next);
+      setEq(next);
+      if (mark) markModified();
     };
 
     const addLike = (index: number) => {
@@ -2025,6 +2207,7 @@ export function InstrumentApp() {
       setSlot(next.length - 1);
       setSpecs(next);
       syncPinned();
+      markModified();
     };
 
     const addType = (shape: ShapeId) => {
@@ -2051,6 +2234,7 @@ export function InstrumentApp() {
       setSlot(next.length - 1);
       setSpecs(next);
       syncPinned();
+      markModified();
     };
 
     const unpinAt = (index: number) => {
@@ -2059,6 +2243,7 @@ export function InstrumentApp() {
       stuckNotes[index] = [];
       cavity?.unpin(index);
       syncPinned();
+      markModified();
     };
 
     const removeAt = (index: number) => {
@@ -2078,6 +2263,7 @@ export function InstrumentApp() {
       }
       setSpecs(next);
       syncPinned();
+      markModified();
     };
 
     const readViewport = () => ({
@@ -2088,55 +2274,152 @@ export function InstrumentApp() {
     });
 
     const snapshotSetup = (): LiveSetupSnapshot | null => {
-      const list = specsRef.current;
-      if (list.length === 0) return null;
-      const fit = view ? view.fitDistance(orbit) : 12;
-      const dist = view ? view.distance() : fit;
+      const snap = buildShareableSnapshot();
+      if (snap.probes.length === 0) return null;
       return {
-        detail: detailRef.current,
-        merge: mergeRef.current,
-        spinLocked: spinLockRef.current,
-        gyro: gyroEnabled && gyroStateLocal === "on",
-        pattern: activePattern,
-        pose: {
-          yaw: spin.yaw,
-          pitch: spin.pitch,
-          roll: userRoll,
-          lift,
-          vy: activePattern !== "steady" ? patternBase.vy : spin.vy,
-          vp: activePattern !== "steady" ? patternBase.vp : spin.vp,
-        },
-        zoomRatio: fit > 0 ? dist / fit : 1,
-        spatial: spatialRef.current,
-        probes: list.map((spec, i) => ({
-          shape: spec.shape,
-          instrument: spec.instrument,
-          scale: spec.scale,
-          volume: spec.volume,
-          on: spec.on,
-          pinned: parked[i] !== null && parked[i] !== undefined,
-          u: bodies[i]?.u ?? Math.PI / 2,
-          v: bodies[i]?.v ?? Math.PI / 2,
-        })),
+        detail: snap.detail,
+        merge: snap.merge,
+        spinLocked: snap.spinLocked,
+        gyro: snap.gyro,
+        pattern: snap.pattern,
+        pose: snap.pose,
+        zoomRatio: snap.zoomRatio,
+        spatial: snap.spatial,
+        a4Hz: snap.a4Hz,
+        eq: snap.eq,
+        probes: snap.probes,
       };
     };
 
-    const applyPreset = (presetOrId: string | TorusPreset) => {
+    const installShareSetup = (shared: ShareableSetup, immediate = false) => {
+      if (disposed) return;
+      const applyNow = () => {
+        if (disposed) return;
+        cavity?.reset();
+        bodies.length = 0;
+        parked.length = 0;
+        stuckNotes.length = 0;
+        const nextSpecs: ProbeSpec[] = [];
+        const locals: Vec3[] = [];
+        for (const p of shared.probes.slice(0, MAX_SHAPES)) {
+          const spec: ProbeSpec = {
+            shape: p.shape,
+            instrument: p.instrument,
+            scale: clampScale(p.scale),
+            volume: clampVolume(p.volume),
+            on: p.on,
+          };
+          const local = cavityAnchor(p.u, p.v, shapeRadius(spec.shape, spec.scale));
+          bodies.push({ u: p.u, v: p.v, vu: 0, vv: 0 });
+          parked.push(p.pinned ? { ...local } : null);
+          stuckNotes.push([]);
+          nextSpecs.push(spec);
+          locals.push(local);
+        }
+        const detailNext = clampDetail(shared.detail);
+        const mergeNext = clampMerge(shared.merge);
+        applyDetail(detailNext);
+        applyMerge(mergeNext);
+        applySpecs(nextSpecs);
+        slotRef.current = 0;
+        setSlot(0);
+        held = null;
+        extracting = false;
+        dragLocal = null;
+        orbiting = false;
+        homing = false;
+        userTurned = true;
+
+        spin.yaw = wrapPi(shared.pose.yaw);
+        spin.pitch = wrapPi(shared.pose.pitch);
+        spin.vy = shared.pose.vy;
+        spin.vp = shared.pose.vp;
+        userRoll = wrapPi(shared.pose.roll);
+        lift = shared.pose.lift;
+        view?.setLift(lift);
+
+        spinLockRef.current = shared.spinLocked;
+        setSpinLocked(shared.spinLocked);
+        activePattern = shared.spinLocked ? shared.pattern : "steady";
+        patternBase = { vy: shared.pose.vy, vp: shared.pose.vp, roll: userRoll };
+        patternElapsed = 0;
+        setGyroEnabled(shared.gyro === true, { requestPerm: false, handheldOnly: true });
+        showSpin();
+        view?.setPose(orbit.yaw, orbit.pitch, orbit.roll);
+        view?.setDetail(detailNext);
+
+        if (cavity) {
+          cavity.setPose(orbit, liveGravity);
+          cavity.setGlass(detailNext);
+          cavity.sync(nextSpecs, locals);
+          for (let i = 0; i < locals.length; i++) {
+            if (parked[i]) cavity.pin(i, parked[i]!);
+          }
+        }
+        syncPinned();
+
+        applyA4Hz(shared.a4Hz, false);
+        applyEq(shared.eq, false);
+
+        const compactNow = isCompactSpeakerDevice(readViewport());
+        if (!compactNow || spatialRef.current !== "off" || shared.spatial === "off") {
+          spatialRef.current = shared.spatial;
+          audio.setSpatialMode(shared.spatial);
+          setSpatial(shared.spatial);
+        }
+
+        presetZoomRatio = shared.zoomRatio;
+        if (view) {
+          const targetFit = view.fitDistance(orbit);
+          const dist = Math.min(
+            view.farDistance(),
+            Math.max(view.nearDistance() + 0.4, targetFit * shared.zoomRatio),
+          );
+          if (immediate) {
+            zoomTarget = null;
+            view.setDistance(dist, Math.abs(shared.zoomRatio - 1) > 0.04);
+          } else {
+            zoomTarget = dist;
+          }
+        }
+
+        const matchedSlug = shared.presetId && isBuiltinPresetId(shared.presetId) ? shared.presetId : null;
+        activePresetIdRef.current = matchedSlug;
+        setActivePresetId(matchedSlug);
+        presetModifiedRef.current = true;
+        setPresetModified(true);
+        syncAddressBarNow();
+      };
+      if (immediate) applyNow();
+      else audio.fadeForPreset(applyNow, { outSec: 0.22, inSec: 0.85 });
+    };
+
+    const applyPreset = (
+      presetOrId: string | TorusPreset,
+      opts: { immediate?: boolean; skipCount?: boolean } = {},
+    ) => {
       const preset =
         typeof presetOrId === "string"
           ? findPreset(presetOrId) ?? customPresetsRef.current.find((p) => p.id === presetOrId)
           : presetOrId;
       if (!preset) return;
-      unlock(false);
-      setGyroEnabled(preset.gyro === true, { requestPerm: preset.gyro === true, handheldOnly: true });
+      if (!opts.immediate) unlock(false);
+      setGyroEnabled(preset.gyro === true, {
+        requestPerm: !opts.immediate && preset.gyro === true,
+        handheldOnly: true,
+      });
       setInfoOpen(false);
       setSaveOpen(false);
       setVoiceMenu(null);
       setVolPop(null);
       setVoicePick(null);
       voicePickRef.current = null;
+      const builtin = isBuiltinPresetId(preset.id);
+      activePresetIdRef.current = preset.id;
       setActivePresetId(preset.id);
-      if (isBuiltinPresetId(preset.id)) {
+      presetModifiedRef.current = !builtin;
+      setPresetModified(!builtin);
+      if (builtin && !opts.skipCount) {
         setPresetCounts((prev) => recordPresetPlay(preset.id, prev));
         void fetch(popularEndpoint, {
           method: "POST",
@@ -2223,6 +2506,9 @@ export function InstrumentApp() {
         }
         syncPinned();
 
+        applyA4Hz(preset.a4Hz ?? DEFAULT_A4_HZ, false);
+        applyEq(preset.eq ?? DEFAULT_EQ, false);
+
         const compactNow = isCompactSpeakerDevice(readViewport());
         if (!compactNow || spatialRef.current !== "off") {
           spatialRef.current = preset.spatial;
@@ -2233,18 +2519,27 @@ export function InstrumentApp() {
         presetZoomRatio = preset.zoomRatio;
         if (view) {
           const targetFit = view.fitDistance(orbit);
-          zoomTarget = Math.min(
+          const dist = Math.min(
             view.farDistance(),
             Math.max(view.nearDistance() + 0.4, targetFit * preset.zoomRatio),
           );
+          if (opts.immediate) {
+            zoomTarget = null;
+            view.setDistance(dist, Math.abs(preset.zoomRatio - 1) > 0.04);
+          } else {
+            zoomTarget = dist;
+          }
         }
+
+        syncAddressBarNow();
 
         if (room && roleRef.current === "hand" && drivingRef.current) {
           pushHandPacket(room, performance.now());
         }
       };
 
-      audio.fadeForPreset(install, { outSec: 0.22, inSec: 0.85 });
+      if (opts.immediate) install();
+      else audio.fadeForPreset(install, { outSec: 0.22, inSec: 0.85 });
     };
 
     window.__torus = {
@@ -2256,11 +2551,15 @@ export function InstrumentApp() {
       getBodies: () => bodies.map((b) => ({ ...b })),
       getNotes: () => notes.map((n) => [...n]),
       getMerge: () => mergeRef.current,
-      setMerge: (n) => applyMerge(clampMerge(n)),
+      setMerge: (n) => {
+        applyMerge(clampMerge(n));
+        markModified();
+      },
       selectShape: (index, shape) => {
         if (!isShape(shape) || index < 0 || index >= specsRef.current.length) return;
         const next = specsRef.current.map((spec, i) => (i === index ? { ...spec, shape } : spec));
         applySpecs(next);
+        markModified();
       },
       setScale: (index, scale) => {
         if (index < 0 || index >= specsRef.current.length) return;
@@ -2268,6 +2567,7 @@ export function InstrumentApp() {
           i === index ? { ...spec, scale: clampScale(scale) } : spec,
         );
         applySpecs(next);
+        markModified();
       },
       addType,
       addLike,
@@ -2277,6 +2577,7 @@ export function InstrumentApp() {
         if (!isInstrument(instrument) || index < 0 || index >= specsRef.current.length) return;
         const next = specsRef.current.map((spec, i) => (i === index ? { ...spec, instrument } : spec));
         applySpecs(next);
+        markModified();
       },
       insert: () => {},
       lift: () => {},
@@ -2325,6 +2626,7 @@ export function InstrumentApp() {
         zoomTarget = null;
         presetZoomRatio = null;
         view?.zoomBy(delta);
+        markModified();
       },
       shellAt: (x, y) => view?.shellLocal(x, y) != null,
       getZoom: () => view?.distance() ?? 0,
@@ -2362,9 +2664,18 @@ export function InstrumentApp() {
         holdZoomDir = dir;
       },
       applyPreset: (presetOrId) => applyPreset(presetOrId),
+      applyShareSetup: (setup) => installShareSetup(setup, false),
       snapshotSetup,
       getPattern: () => activePattern,
       getSceneGain: () => audio.getSceneGain(),
+      getA4Hz: () => audio.getA4Hz(),
+      setA4Hz: (hz) => applyA4Hz(hz, true),
+      getEq: () => audio.getEq(),
+      setEq: (patch) => applyEq(patch, true),
+      getSpectrum: (out) => audio.getSpectrum(out),
+      getSampleRate: () => audio.sampleRate || 48000,
+      getShareUrl: () => buildLiveShareUrl(true),
+      markModified,
     };
 
     const boot = async () => {
@@ -2384,9 +2695,20 @@ export function InstrumentApp() {
       } catch {
         cavity = null;
       }
+      // Restore shared full setup (?s=...) or built-in preset slug (?preset=...) right on frame 1.
+      if (roleRef.current !== "hand" && roleRef.current !== "ear") {
+        const shared = parseShareFromLocation(window.location.search, window.location.hash);
+        if (shared.setup) {
+          installShareSetup(shared.setup, true);
+        } else if (shared.presetId) {
+          const found = findPreset(shared.presetId);
+          if (found) applyPreset(found, { immediate: true, skipCount: true });
+        }
+      }
       bootedLocal = true;
       if (window.__torus) window.__torus.ready = true;
       setBooted(true);
+      setShareUrl(buildLiveShareUrl(true));
       raf = requestAnimationFrame(frame);
     };
     void boot();
@@ -2694,6 +3016,7 @@ export function InstrumentApp() {
       } else if (held !== null && dragLocal) {
         parked[held] = { x: dragLocal.x, y: dragLocal.y, z: dragLocal.z };
         syncPinned();
+        markModified();
       } else if (held !== null && isTap && parked[held]) {
         unpinAt(held);
       } else if (held === null && isTap && !holdAt.onPad && view) {
@@ -2802,6 +3125,10 @@ export function InstrumentApp() {
     return () => {
       disposed = true;
       connectSeq += 1;
+      if (urlSyncTimer !== null) {
+        window.clearTimeout(urlSyncTimer);
+        urlSyncTimer = null;
+      }
       cancelAnimationFrame(raf);
       observer.disconnect();
       clearLinkTimers();
@@ -2849,6 +3176,7 @@ export function InstrumentApp() {
       specsRef.current = next;
       return next;
     });
+    window.__torus?.markModified?.();
   };
 
   useEffect(() => {
@@ -2877,6 +3205,7 @@ export function InstrumentApp() {
       specsRef.current = next;
       return next;
     });
+    window.__torus?.markModified?.();
   };
 
   const setVoice = (instrument: InstrumentId) => {
@@ -2899,6 +3228,7 @@ export function InstrumentApp() {
       specsRef.current = next;
       return next;
     });
+    window.__torus?.markModified?.();
   };
 
   const armVol = (index: number) => (event: { currentTarget: HTMLElement }) => {
@@ -2961,6 +3291,7 @@ export function InstrumentApp() {
     unlockRef.current(false);
     spinLockRef.current = !spinLockRef.current;
     setSpinLocked(spinLockRef.current);
+    window.__torus?.markModified?.();
   };
 
   const toggleFullscreen = () => {
@@ -3091,6 +3422,7 @@ export function InstrumentApp() {
     spatialRef.current = next;
     setSpatial(next);
     window.__torus?.setSpatialMode?.(next);
+    window.__torus?.markModified?.();
     try {
       localStorage.setItem(SPATIAL_KEY, next);
     } catch {
@@ -3579,6 +3911,7 @@ export function InstrumentApp() {
               const next = clampDetail(Number(event.target.value));
               detailRef.current = next;
               setDetail(next);
+              window.__torus?.markModified?.();
             }}
             className="torus-slider"
           />
@@ -3599,7 +3932,10 @@ export function InstrumentApp() {
             }
             hue="violet"
             on={merge === count}
-            onClick={() => setMerge(count)}
+            onClick={() => {
+              setMerge(count);
+              window.__torus?.markModified?.();
+            }}
           >
             <MergeMark count={count} />
           </NeonKey>
@@ -3641,6 +3977,83 @@ export function InstrumentApp() {
     setCustomPresets((prev) => deleteCustomPreset(id, prev));
     setActivePresetId((cur) => (cur === id ? null : cur));
   };
+
+  const updateA4Hz = (hz: number) => {
+    unlockRef.current(false);
+    const clean = clampA4Hz(hz);
+    if (window.__torus?.setA4Hz) {
+      window.__torus.setA4Hz(clean);
+    } else {
+      a4HzRef.current = clean;
+      setA4Hz(clean);
+    }
+  };
+
+  const updateEq = (patch: Partial<EqSettings>) => {
+    unlockRef.current(false);
+    if (window.__torus?.setEq) {
+      window.__torus.setEq(patch);
+    } else {
+      const next = clampEq({ ...eqRef.current, ...patch });
+      eqRef.current = next;
+      setEq(next);
+    }
+  };
+
+  const resetTuning = () => updateA4Hz(DEFAULT_A4_HZ);
+  const resetEq = () => updateEq({ ...DEFAULT_EQ });
+  const resetAllAdvanced = () => {
+    resetTuning();
+    resetEq();
+  };
+
+  const latestShareUrl = () => {
+    const live = window.__torus?.getShareUrl?.() || shareUrl || window.location.href;
+    if (live !== shareUrl) setShareUrl(live);
+    return live;
+  };
+
+  const copyShareUrl = () => {
+    const url = latestShareUrl();
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(url)
+        .then(() => setCopiedShare(true))
+        .catch(() => {
+          window.prompt("Copy setup link:", url);
+        });
+    } else {
+      window.prompt("Copy setup link:", url);
+    }
+  };
+
+  const canNativeShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
+
+  const nativeShareSetup = () => {
+    const url = latestShareUrl();
+    const activePreset = activePresetId ? findPreset(activePresetId) : null;
+    const title = activePreset && !presetModified ? `Torus · ${activePreset.name}` : "Torus · Shared Setup";
+    const text =
+      activePreset && !presetModified
+        ? `${activePreset.name} (${activePreset.a4Hz} Hz) — play this 3D musical torus:`
+        : `Play my ${specs.length}-voice musical torus setup (A=${a4Hz.toFixed(1)} Hz):`;
+    if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+      void navigator.share({ title, text, url }).catch(() => {
+        /* user cancelled */
+      });
+    } else {
+      copyShareUrl();
+    }
+  };
+
+  const tuningCents = centsBetweenHz(a4Hz, 440);
+  const tuningCentsStr = `${tuningCents > 0.05 ? "+" : ""}${tuningCents.toFixed(1)}¢ vs 440`;
+  const a4Short = Number.isInteger(a4Hz) ? `${a4Hz}` : a4Hz.toFixed(1);
+  const isDefaultTuning = Math.abs(a4Hz - DEFAULT_A4_HZ) < 0.05;
+  const isDefaultEq = eqEquals(eq, DEFAULT_EQ);
+  const activeBuiltin = activePresetId && isBuiltinPresetId(activePresetId) ? findPreset(activePresetId) : null;
+  const shareIsSlugOnly = Boolean(activeBuiltin && !presetModified);
+  const liveShareDisplay = shareUrl || (typeof window !== "undefined" ? window.location.href : "");
 
   const renderPresetCard = (preset: TorusPreset, opts: { rank?: number; testId?: string; featured?: boolean } = {}) => {
     const isActive = activePresetId === preset.id;
@@ -3698,7 +4111,8 @@ export function InstrumentApp() {
                 (tag.includes("Pinned") && pinnedCount > 0 ? " is-pin" : "") +
                 (tag.includes("3D") ? " is-spatial" : "") +
                 (tag === "Tilt On" ? " is-tilt" : "") +
-                (tag.startsWith("Key:") ? " is-key" : "")
+                (tag.startsWith("Key:") ? " is-key" : "") +
+                (tag.endsWith(" Hz") ? " is-hz" : "")
               }
             >
               {tag}
@@ -4156,9 +4570,25 @@ export function InstrumentApp() {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="info-sheet-head">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h1 className="font-display text-3xl leading-none font-semibold text-gold sm:text-4xl">Torus</h1>
+                  <button
+                    type="button"
+                    data-testid="info-share-btn"
+                    onClick={copyShareUrl}
+                    aria-label="Copy shareable link to current setup"
+                    title="Copy shareable link to current setup"
+                    className={
+                      "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-[11px] font-semibold tracking-[0.06em] uppercase transition " +
+                      (copiedShare
+                        ? "border-lime bg-lime text-ink shadow-[0_0_12px_rgba(214,255,58,0.5)]"
+                        : "border-cyan/60 bg-cyan/12 text-cyan hover:bg-cyan hover:text-ink")
+                    }
+                  >
+                    <ShareLinkIcon />
+                    <span>{copiedShare ? "Copied!" : "Share"}</span>
+                  </button>
                   <a
                     data-testid="info-github-link"
                     href="https://github.com/maximusmaximus/music-torus-instrument"
@@ -4176,12 +4606,12 @@ export function InstrumentApp() {
                   type="button"
                   aria-label="Close"
                   onClick={() => setInfoOpen(false)}
-                  className="flex size-10 items-center justify-center rounded-full border border-bone/25 text-bone transition hover:border-gold/70"
+                  className="flex size-10 flex-none items-center justify-center rounded-full border border-bone/25 text-bone transition hover:border-gold/70"
                 >
                   <Xero name="cross-mark" />
                 </button>
               </div>
-              <div role="tablist" aria-label="Info menu" className="info-tabs">
+              <div role="tablist" aria-label="Info menu" className="info-tabs is-three">
                 <button
                   type="button"
                   role="tab"
@@ -4196,6 +4626,20 @@ export function InstrumentApp() {
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={infoTab === "advanced"}
+                  aria-label="Advanced tuning, EQ, and share link"
+                  data-testid="info-tab-advanced"
+                  onClick={() => setInfoTab("advanced")}
+                  className={"info-tab" + (infoTab === "advanced" ? " is-active" : "")}
+                >
+                  <span>Advanced</span>
+                  <span className={"info-tab-pill" + (!isDefaultTuning || !eqIsFlat(eq) ? " is-hot" : "")}>
+                    {a4Short}Hz
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={infoTab === "guide"}
                   aria-label="Settings and Guide"
                   data-testid="info-tab-guide"
@@ -4205,7 +4649,7 @@ export function InstrumentApp() {
                   <span>Settings</span>
                   {!controlling ? (
                     <span className="info-tab-pill">
-                      {spatial === "off" ? (compactSpeaker ? "Speaker" : "Dry") : spatial === "inside" ? "3D In" : "3D"}
+                      {spatial === "off" ? (compactSpeaker ? "Spk" : "Dry") : spatial === "inside" ? "3D In" : "3D"}
                     </span>
                   ) : null}
                 </button>
@@ -4450,26 +4894,357 @@ export function InstrumentApp() {
                   {!controlling ? (
                     <div className="preset-audio-shortcut">
                       <span className="text-xs text-bone-dim">
-                        Spatial Audio:{" "}
+                        Tuning <strong className="text-cyan">A={a4Short} Hz</strong> ·{" "}
                         <strong className="text-bone">
-                          {spatial === "off"
-                            ? compactSpeaker
-                              ? "Off (Phone speaker)"
-                              : "Off (Dry)"
-                            : spatial === "inside"
-                              ? "3D Inside"
-                              : "3D Wide"}
+                          {eqIsFlat(eq) ? "Flat EQ" : "Custom EQ"}
                         </strong>
                       </span>
                       <button
                         type="button"
-                        onClick={() => setInfoTab("guide")}
-                        className="text-xs font-semibold tracking-[0.06em] text-violet uppercase underline"
+                        onClick={() => setInfoTab("advanced")}
+                        className="text-xs font-semibold tracking-[0.06em] text-cyan uppercase underline"
                       >
-                        Audio &amp; Guide →
+                        Tuning, EQ &amp; Share →
                       </button>
                     </div>
                   ) : null}
+                </div>
+              ) : infoTab === "advanced" ? (
+                <div data-testid="info-advanced-panel" className="space-y-4">
+                  {/* ── Concert Pitch / Frequency Shift ── */}
+                  <section data-testid="adv-tuning-section" className="adv-card is-tuning">
+                    <div className="adv-head">
+                      <div>
+                        <h2 className="adv-title">Concert Pitch (A4)</h2>
+                        <p className="adv-sub">
+                          Smooth real-time frequency shift · Default 432 Hz
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="tuning-reset"
+                        disabled={isDefaultTuning}
+                        onClick={resetTuning}
+                        className="adv-reset-btn"
+                      >
+                        Reset 432 Hz
+                      </button>
+                    </div>
+
+                    <div className="tuning-hero">
+                      <div className="tuning-readout-wrap">
+                        <span data-testid="tuning-readout" className="tuning-hz">
+                          {a4Hz.toFixed(1)}
+                          <span className="tuning-unit"> Hz</span>
+                        </span>
+                        <span className="tuning-cents">{tuningCentsStr}</span>
+                      </div>
+                      <div className="tuning-nudges" role="group" aria-label="Fine tune frequency">
+                        {([-1, -0.5, 0.5, 1] as const).map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            data-testid={`tuning-nudge-${delta > 0 ? "p" : "m"}${String(Math.abs(delta)).replace(".", "_")}`}
+                            onClick={() => updateA4Hz(a4Hz + delta)}
+                            className="tuning-nudge-btn"
+                          >
+                            {delta > 0 ? `+${delta}` : delta}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="tuning-slider-wrap">
+                      <input
+                        data-testid="tuning-slider"
+                        aria-label="Concert pitch A4 frequency in Hertz"
+                        type="range"
+                        min={MIN_A4_HZ}
+                        max={MAX_A4_HZ}
+                        step={0.5}
+                        value={a4Hz}
+                        onChange={(event) => updateA4Hz(Number(event.target.value))}
+                        className="adv-slider is-cyan"
+                      />
+                      <div className="tuning-ticks" aria-hidden="true">
+                        <span>392</span>
+                        <span>415</span>
+                        <span className="is-default">432</span>
+                        <span>440</span>
+                        <span>444</span>
+                        <span>480 Hz</span>
+                      </div>
+                    </div>
+
+                    <div className="adv-preset-row" role="group" aria-label="Concert pitch presets">
+                      {TUNING_PRESETS.map((tp) => {
+                        const active = Math.abs(a4Hz - tp.hz) < 0.08;
+                        return (
+                          <button
+                            key={tp.hz}
+                            type="button"
+                            data-testid={`tuning-preset-${tp.hz}`}
+                            aria-pressed={active}
+                            onClick={() => updateA4Hz(tp.hz)}
+                            className={"adv-chip" + (active ? " is-active" : "")}
+                          >
+                            <span className="adv-chip-main">{tp.label}</span>
+                            <span className="adv-chip-sub">{tp.note}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* ── 3-Band Sweepable Parametric EQ ── */}
+                  <section data-testid="adv-eq-section" className="adv-card is-eq">
+                    <div className="adv-head">
+                      <div>
+                        <h2 className="adv-title">3-Band Parametric EQ</h2>
+                        <p className="adv-sub">
+                          Sweepable Low · Mid (Q) · High with live spectrum
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="eq-bypass"
+                          aria-pressed={eq.enabled}
+                          onClick={() => updateEq({ enabled: !eq.enabled })}
+                          className={"adv-toggle-btn" + (eq.enabled ? " is-on" : "")}
+                        >
+                          {eq.enabled ? "EQ On" : "Bypassed"}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="eq-reset"
+                          disabled={isDefaultEq}
+                          onClick={resetEq}
+                          className="adv-reset-btn"
+                        >
+                          Reset EQ
+                        </button>
+                      </div>
+                    </div>
+
+                    <EqCurveGraph
+                      eq={eq}
+                      active={infoOpen && infoTab === "advanced"}
+                      onChange={updateEq}
+                      getSpectrum={(out) => window.__torus?.getSpectrum?.(out) ?? false}
+                      sampleRate={window.__torus?.getSampleRate?.() ?? 48000}
+                    />
+
+                    <div className="eq-presets-row" role="group" aria-label="EQ curve presets">
+                      {EQ_CURVE_PRESETS.map((cp) => {
+                        const active = eqEquals(eq, cp.eq);
+                        return (
+                          <button
+                            key={cp.id}
+                            type="button"
+                            data-testid={`eq-preset-${cp.id}`}
+                            aria-pressed={active}
+                            onClick={() => updateEq(cp.eq)}
+                            className={"eq-preset-pill" + (active ? " is-active" : "")}
+                          >
+                            {cp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="eq-bands-grid">
+                      {/* Low Shelf */}
+                      <div className="eq-band-box is-low">
+                        <div className="eq-band-head">
+                          <span className="eq-band-name">Low Shelf</span>
+                          <span data-testid="eq-low-val" className="eq-band-val">
+                            {formatDb(eq.lowGain)} · {formatFreq(eq.lowFreq)} Hz
+                          </span>
+                        </div>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Gain</span>
+                          <input
+                            data-testid="eq-low-gain"
+                            aria-label="Low band gain in dB"
+                            type="range"
+                            min={EQ_LIMITS.gainMin}
+                            max={EQ_LIMITS.gainMax}
+                            step={0.5}
+                            value={eq.lowGain}
+                            onChange={(e) => updateEq({ enabled: true, lowGain: Number(e.target.value) })}
+                            className="adv-slider is-cyan"
+                          />
+                        </label>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Freq</span>
+                          <input
+                            data-testid="eq-low-freq"
+                            aria-label="Low band frequency in Hz"
+                            type="range"
+                            min={EQ_LIMITS.lowFreqMin}
+                            max={EQ_LIMITS.lowFreqMax}
+                            step={2}
+                            value={eq.lowFreq}
+                            onChange={(e) => updateEq({ enabled: true, lowFreq: Number(e.target.value) })}
+                            className="adv-slider is-cyan"
+                          />
+                        </label>
+                      </div>
+
+                      {/* Mid Peaking */}
+                      <div className="eq-band-box is-mid">
+                        <div className="eq-band-head">
+                          <span className="eq-band-name">Mid Peak</span>
+                          <span data-testid="eq-mid-val" className="eq-band-val">
+                            {formatDb(eq.midGain)} · {formatFreq(eq.midFreq)} Hz · Q {eq.midQ.toFixed(2)}
+                          </span>
+                        </div>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Gain</span>
+                          <input
+                            data-testid="eq-mid-gain"
+                            aria-label="Mid band gain in dB"
+                            type="range"
+                            min={EQ_LIMITS.gainMin}
+                            max={EQ_LIMITS.gainMax}
+                            step={0.5}
+                            value={eq.midGain}
+                            onChange={(e) => updateEq({ enabled: true, midGain: Number(e.target.value) })}
+                            className="adv-slider is-lime"
+                          />
+                        </label>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Freq</span>
+                          <input
+                            data-testid="eq-mid-freq"
+                            aria-label="Mid band frequency in Hz"
+                            type="range"
+                            min={EQ_LIMITS.midFreqMin}
+                            max={EQ_LIMITS.midFreqMax}
+                            step={10}
+                            value={eq.midFreq}
+                            onChange={(e) => updateEq({ enabled: true, midFreq: Number(e.target.value) })}
+                            className="adv-slider is-lime"
+                          />
+                        </label>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Q</span>
+                          <input
+                            data-testid="eq-mid-q"
+                            aria-label="Mid band Q width"
+                            type="range"
+                            min={EQ_LIMITS.midQMin}
+                            max={EQ_LIMITS.midQMax}
+                            step={0.05}
+                            value={eq.midQ}
+                            onChange={(e) => updateEq({ enabled: true, midQ: Number(e.target.value) })}
+                            className="adv-slider is-lime"
+                          />
+                        </label>
+                      </div>
+
+                      {/* High Shelf */}
+                      <div className="eq-band-box is-high">
+                        <div className="eq-band-head">
+                          <span className="eq-band-name">High Shelf</span>
+                          <span data-testid="eq-high-val" className="eq-band-val">
+                            {formatDb(eq.highGain)} · {formatFreq(eq.highFreq)} Hz
+                          </span>
+                        </div>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Gain</span>
+                          <input
+                            data-testid="eq-high-gain"
+                            aria-label="High band gain in dB"
+                            type="range"
+                            min={EQ_LIMITS.gainMin}
+                            max={EQ_LIMITS.gainMax}
+                            step={0.5}
+                            value={eq.highGain}
+                            onChange={(e) => updateEq({ enabled: true, highGain: Number(e.target.value) })}
+                            className="adv-slider is-magenta"
+                          />
+                        </label>
+                        <label className="eq-param-row">
+                          <span className="eq-param-lbl">Freq</span>
+                          <input
+                            data-testid="eq-high-freq"
+                            aria-label="High band frequency in Hz"
+                            type="range"
+                            min={EQ_LIMITS.highFreqMin}
+                            max={EQ_LIMITS.highFreqMax}
+                            step={100}
+                            value={eq.highFreq}
+                            onChange={(e) => updateEq({ enabled: true, highFreq: Number(e.target.value) })}
+                            className="adv-slider is-magenta"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* ── Share Exact Setup URL ── */}
+                  <section data-testid="share-setup-section" className="adv-card is-share">
+                    <div className="adv-head">
+                      <div>
+                        <h2 className="adv-title">Share This Setup</h2>
+                        <p className="adv-sub">
+                          {shareIsSlugOnly && activeBuiltin
+                            ? `Clean preset slug (?preset=${activeBuiltin.id}) — auto-synced to address bar`
+                            : `Full setup link (${specs.length} ${specs.length === 1 ? "voice" : "voices"} · A=${a4Short} Hz · ${eqIsFlat(eq) ? "Flat" : "Custom"} EQ · pins & spin)`}
+                        </p>
+                      </div>
+                      <span className={"share-mode-pill" + (shareIsSlugOnly ? " is-slug" : " is-full")}>
+                        {shareIsSlugOnly ? "Preset URL" : "Full State"}
+                      </span>
+                    </div>
+
+                    <div className="share-url-row">
+                      <input
+                        data-testid="share-url-input"
+                        type="text"
+                        readOnly
+                        value={liveShareDisplay}
+                        aria-label="Shareable setup URL"
+                        onFocus={(event) => event.currentTarget.select()}
+                        className="share-url-input"
+                      />
+                      <button
+                        type="button"
+                        data-testid="copy-setup-url"
+                        onClick={copyShareUrl}
+                        className={"share-copy-btn" + (copiedShare ? " is-done" : "")}
+                      >
+                        {copiedShare ? "Copied!" : "Copy link"}
+                      </button>
+                      {canNativeShare ? (
+                        <button
+                          type="button"
+                          data-testid="native-share-url"
+                          onClick={nativeShareSetup}
+                          className="share-native-btn"
+                        >
+                          Share…
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div className="adv-footer-row">
+                      <span className="text-[11px] text-bone-dim">
+                        Paste this URL anywhere to recreate your exact ring, voices, pins, 432 Hz shift &amp; EQ.
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="adv-reset-all"
+                        disabled={isDefaultTuning && isDefaultEq}
+                        onClick={resetAllAdvanced}
+                        className="adv-reset-btn"
+                      >
+                        Reset All
+                      </button>
+                    </div>
+                  </section>
                 </div>
               ) : (
                 <div data-testid="info-guide-panel" className="space-y-5 text-sm leading-relaxed text-bone-dim">
