@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   cellNumber,
+  centsBetweenHz,
+  clampA4Hz,
+  clampDetail,
+  DEFAULT_A4_HZ,
   hexAt,
   hexPitch,
   mergedHexes,
@@ -13,12 +17,11 @@ import {
   rayCell,
   rayPitch,
   START_D,
+  TAU,
+  TRI_U,
   triangleAt,
   triangleCount,
   trianglePitch,
-  clampDetail,
-  TRI_U,
-  TAU,
 } from "./theory.ts";
 
 describe("star construction", () => {
@@ -64,6 +67,13 @@ describe("torus pitch", () => {
 
   it("tunes midi 69 to 440 Hz", () => {
     assert.ok(Math.abs(midiToHz(69) - 440) < 1e-9);
+    assert.equal(DEFAULT_A4_HZ, 432);
+    assert.ok(Math.abs(midiToHz(69, DEFAULT_A4_HZ) - 432) < 1e-9);
+    assert.ok(Math.abs(midiToHz(72, 444) - 528) < 0.05, "A4=444 Hz aligns C5 to ~528 Hz");
+    assert.ok(Math.abs(centsBetweenHz(432, 440) - -31.7666) < 0.05);
+    assert.equal(clampA4Hz(300), 392);
+    assert.equal(clampA4Hz(600), 480);
+    assert.equal(clampA4Hz(Number.NaN), 432);
   });
 });
 

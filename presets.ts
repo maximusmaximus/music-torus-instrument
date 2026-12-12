@@ -1,4 +1,4 @@
-import { isSpatialMode, type SpatialMode } from "./audio.ts";
+import { clampEq, DEFAULT_EQ, eqIsFlat, isSpatialMode, type EqSettings, type SpatialMode } from "./audio.ts";
 import {
   cavityAnchor,
   isMotionPattern,
@@ -8,7 +8,15 @@ import {
   type MotionPattern,
   type Vec3,
 } from "./motion.ts";
-import { clampDetail, clampMerge, gridFromDetail, TAU, type MergeCount } from "./theory.ts";
+import {
+  clampA4Hz,
+  clampDetail,
+  clampMerge,
+  DEFAULT_A4_HZ,
+  gridFromDetail,
+  TAU,
+  type MergeCount,
+} from "./theory.ts";
 import {
   clampScale,
   clampVolume,
@@ -98,6 +106,10 @@ export type TorusPreset = {
   zoomRatio: number;
   /** Suggested spatial mode (applied on desktop/wide or mobile when user already opted into 3D). */
   spatial: SpatialMode;
+  /** Concert pitch A4 tuning reference in Hz (defaults to 432 Hz). */
+  a4Hz: number;
+  /** Sculpted 3-band sweepable parametric EQ tailored to this preset's acoustic room. */
+  eq: EqSettings;
   probes: PresetProbe[];
 };
 
@@ -110,6 +122,18 @@ export type ResolvedPresetProbe = {
   /** Initial cavity-frame linear velocity vector (null for pinned or resting probes). */
   kick: Vec3 | null;
 };
+
+function eqCurve(
+  lowGain: number,
+  lowFreq: number,
+  midGain: number,
+  midFreq: number,
+  midQ: number,
+  highGain: number,
+  highFreq: number,
+): EqSettings {
+  return clampEq({ enabled: true, lowGain, lowFreq, midGain, midFreq, midQ, highGain, highFreq });
+}
 
 /**
  * Compute torus angles at the exact centroid of a triangle matching
@@ -180,9 +204,9 @@ export function resolvePresetProbes(preset: TorusPreset): ResolvedPresetProbe[] 
 /**
  * Twenty progressively richer, multi-key starting scenes spanning all 12 Circle-of-Fifths
  * roots, all 15 voices, all 3 shapes, pinned harmonic pillars, standby soloists, detail 4..36,
- * merge 1..3, all 6 rotation patterns, choreographed tangential velocity launches, zoom framing,
- * and 3D binaural depth. Gyroscope tilt is turned off on 17 choreographed scenes so hand angle
- * never fights the composition, with 3 dedicated Tilt On showcases (#01, #10, #15).
+ * merge 1..3, all 6 rotation patterns, choreographed tangential velocity launches, custom concert
+ * pitch tunings (415–444 Hz, anchored around 432 Hz), sculpted 3-band parametric EQ rooms, zoom
+ * framing, and 3D binaural depth. Gyroscope tilt is off on 17 choreographed scenes with 3 Tilt On showcases.
  */
 export const PRESETS: readonly TorusPreset[] = [
   // ── CHAPTER I: FOUNDATIONS (01–05) ─────────────────────────────────────────
@@ -190,12 +214,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "crystal-drop",
     number: 1,
     name: "Crystal Drop",
-    tagline: "Single glass orb · Bold △4 tiles · Live tilt",
+    tagline: "Single glass orb · Bold △4 tiles · 432 Hz · Live tilt",
     description:
-      "One luminous glass sphere launching cleanly across wide △4 fifths—with live gyroscope tilt on so every twist of your hand steers gravity.",
+      "One luminous glass sphere launching cleanly at 432 Hz with an airy crystal high-shelf—live gyroscope tilt lets every twist of your hand steer gravity.",
     tier: "foundations",
     basePopularity: 56,
-    tags: ["1 Voice", "△4", "Tilt On", "Free Spin"],
+    tags: ["1 Voice", "432 Hz", "△4", "Tilt On"],
     detail: 4,
     merge: 1,
     spinLocked: false,
@@ -204,6 +228,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.25, pitch: Math.PI / 2, roll: 0, lift: 0, vy: 0, vp: 0 },
     zoomRatio: 1.0,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(1.0, 110, 0.0, 1000, 1.0, 2.5, 6500),
     probes: [
       {
         shape: "sphere",
@@ -220,12 +246,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "woodblock-pendulum",
     number: 2,
     name: "Woodblock Pendulum",
-    tagline: "Counter-orbiting mallet & kalimba · Cradle rock",
+    tagline: "Counter-orbiting mallet & kalimba · Crisp mid-focus EQ",
     description:
-      "A faceted mallet prism and nimble kalimba pearl launch in opposite directions inside a pendulum cradle, trading crisp interlocking beats and bounces.",
+      "A faceted mallet prism and nimble kalimba pearl launch in opposite directions inside a pendulum cradle, sculpted with a snappy 1.6 kHz wood resonance boost.",
     tier: "foundations",
     basePopularity: 62,
-    tags: ["2 Voices", "Pendulum", "Counter-Orbit"],
+    tags: ["2 Voices", "432 Hz", "Pendulum", "Counter-Orbit"],
     detail: 8,
     merge: 1,
     spinLocked: true,
@@ -234,6 +260,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.3, pitch: 1.32, roll: 0.08, lift: 0, vy: 0.44, vp: 0.28 },
     zoomRatio: 1.0,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(-1.5, 100, 3.0, 1600, 1.2, 1.5, 5800),
     probes: [
       {
         shape: "triangle",
@@ -259,12 +287,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "breath-of-fifths",
     number: 3,
     name: "Breath of Fifths",
-    tagline: "Pinned A-minor breath cube + gliding harp · 3rds",
+    tagline: "Pinned A-minor breath cube + gliding harp · Silky 432 Hz",
     description:
-      "Your first pinned drone in A minor: a glowing air cube locks onto velvety A–C minor thirds while a plucked harp orb glides down a slow turntable spin.",
+      "Your first pinned drone in A minor at 432 Hz: a glowing air cube locks onto velvety A–C minor thirds while a plucked harp glides under a silky high-air shelf.",
     tier: "foundations",
     basePopularity: 68,
-    tags: ["1 Pinned", "Key: Am", "Turntable", "3rds"],
+    tags: ["1 Pinned", "Key: Am", "432 Hz", "3rds"],
     detail: 10,
     merge: 2,
     spinLocked: true,
@@ -273,6 +301,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.52, pitch: 1.04, roll: 0, lift: 0, vy: 0.3, vp: 0 },
     zoomRatio: 0.98,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(2.0, 110, -1.0, 820, 0.9, 3.0, 7200),
     probes: [
       {
         shape: "box",
@@ -297,12 +327,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "velvet-organ-drone",
     number: 4,
     name: "Velvet Organ Drone",
-    tagline: "Warm G–D cathedral drone + corkscrew bell · 3D Inside",
+    tagline: "415 Hz Baroque G–D cathedral drone + corkscrew bell",
     description:
-      "Pinned organ (G3) and lush pad (D4) hold a radiant G–D open fifth while a bright celesta bell corkscrews through upper octaves around your ears.",
+      "Tuned down to authentic 415 Hz Baroque pitch with deep nave low-shelf EQ: pinned organ (G3) and pad (D4) hold a golden fifth while a bell spirals in 3D Inside.",
     tier: "foundations",
     basePopularity: 70,
-    tags: ["2 Pinned", "Key: Gm", "3D Inside", "Ambient"],
+    tags: ["2 Pinned", "Key: Gm", "415 Hz", "3D Inside"],
     detail: 8,
     merge: 1,
     spinLocked: true,
@@ -311,6 +341,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.44, pitch: 1.1, roll: -0.1, lift: 0, vy: 0.24, vp: 0.14 },
     zoomRatio: 0.94,
     spatial: "inside",
+    a4Hz: 415,
+    eq: eqCurve(4.5, 95, -2.0, 620, 0.9, 2.0, 6000),
     probes: [
       {
         shape: "box",
@@ -343,12 +375,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "subterranean-pulse",
     number: 5,
     name: "Subterranean Pulse",
-    tagline: "Seismic E2 bass anchor + Ferris-wheel synth & pulse",
+    tagline: "Seismic E2 sub-shelf (+7 dB @ 78 Hz) + Ferris-wheel synth",
     description:
-      "An oversized bass cube anchors deep E2 sub-harmonics beneath a tilted Ferris wheel where analog synth and square pulse race in opposite streams.",
+      "A monumental bass cube anchors deep 432 Hz E2 sub-harmonics boosted by a +7 dB sub-shelf while analog synth and square pulse race in opposite streams.",
     tier: "foundations",
     basePopularity: 79,
-    tags: ["1 Pinned", "Key: Em", "Ferris Wheel", "Sub-Bass"],
+    tags: ["1 Pinned", "Key: Em", "Sub EQ", "Ferris Wheel"],
     detail: 12,
     merge: 1,
     spinLocked: true,
@@ -357,6 +389,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.35, pitch: 1.42, roll: 0.24, lift: 0, vy: 0.08, vp: 0.46 },
     zoomRatio: 0.96,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(7.0, 78, -3.0, 450, 1.1, 1.5, 5500),
     probes: [
       {
         shape: "box",
@@ -392,12 +426,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "glass-rain-wheel",
     number: 6,
     name: "Glass Rain Wheel",
-    tagline: "Waterfall of crystal pearls over a glowing C-minor pad",
+    tagline: "432 Hz crystal waterfall · Shimmering 7.5 kHz air EQ",
     description:
-      "Three tiny glass, harp, and kalimba orbs launch into a continuous crystal waterfall down a turning Ferris wheel above a warm C-minor pad halo.",
+      "Three tiny glass, harp, and kalimba orbs launch into a continuous crystal waterfall down a Ferris wheel above a C-minor pad, lifted by sparkling high-shelf air.",
     tier: "harmony",
     basePopularity: 100,
-    tags: ["1 Pinned", "Key: Cm", "Ferris Wheel", "3rds"],
+    tags: ["1 Pinned", "Key: Cm", "432 Hz", "3rds"],
     detail: 16,
     merge: 2,
     spinLocked: true,
@@ -406,6 +440,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.32, pitch: 1.48, roll: 0.14, lift: 0, vy: 0.12, vp: 0.56 },
     zoomRatio: 0.92,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(1.5, 120, -1.0, 800, 0.9, 4.5, 7500),
     probes: [
       {
         shape: "sphere",
@@ -448,12 +484,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "brass-reed-fanfare",
     number: 7,
     name: "Brass & Reed Fanfare",
-    tagline: "Noble F–C horns & clarinet reeds · 3/4 waltz sway",
+    tagline: "436 Hz warm horns & reeds · Brass-presence 3/4 waltz",
     description:
-      "Pinned brass (F3) and organ (C3) pillars establish a regal F–C fifth while counter-gliding reed and brass prisms swell in a lilting 3/4 waltz.",
+      "Pinned brass (F3) and organ (C3) pillars tuned to a rich 436 Hz orchestral pitch with a golden 1.1 kHz horn presence peak, swaying in a lilting 3/4 waltz.",
     tier: "harmony",
     basePopularity: 64,
-    tags: ["2 Pinned", "Key: Fm", "Waltz 3/4", "Winds"],
+    tags: ["2 Pinned", "Key: Fm", "436 Hz", "Waltz 3/4"],
     detail: 10,
     merge: 2,
     spinLocked: true,
@@ -462,6 +498,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.56, pitch: 1.05, roll: 0, lift: 0, vy: 0.44, vp: 0.32 },
     zoomRatio: 0.98,
     spatial: "wide",
+    a4Hz: 436,
+    eq: eqCurve(2.5, 110, 3.0, 1100, 0.9, 1.5, 4800),
     probes: [
       {
         shape: "box",
@@ -503,12 +541,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "moonlit-choir-halo",
     number: 8,
     name: "Moonlit Choir Halo",
-    tagline: "3 pinned Em9 voices + orbiting bell · 3D Inside",
+    tagline: "3 pinned 432 Hz Em9 voices + orbiting bell · Velvet Scoop",
     description:
-      "Pinned choir (E4), string (B4), and air (F#5) suspend a luminous Em9 cloud around your head while a singing bell orbits 360° inside the glass.",
+      "Pinned choir (E4), string (B4), and air (F#5) suspend a 432 Hz Em9 cloud with a velvet mid-scoop and 8 kHz halo while a singing bell orbits 360° inside the glass.",
     tier: "harmony",
     basePopularity: 96,
-    tags: ["3 Pinned", "Key: Em9", "3D Inside", "Zoom In"],
+    tags: ["3 Pinned", "Key: Em9", "432 Hz", "3D Inside"],
     detail: 14,
     merge: 1,
     spinLocked: true,
@@ -517,6 +555,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.48, pitch: 0.94, roll: 0, lift: 0, vy: -0.34, vp: 0 },
     zoomRatio: 0.74,
     spatial: "inside",
+    a4Hz: 432,
+    eq: eqCurve(3.5, 105, -2.5, 750, 0.9, 3.5, 8000),
     probes: [
       {
         shape: "sphere",
@@ -557,12 +597,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "starlight-harp-cascade",
     number: 9,
     name: "Starlight Harp Cascade",
-    tagline: "Fine △24 celestial arpeggios · Figure-8 ribbon weave",
+    tagline: "444 Hz (C5 = 528 Hz) crystalline arps · Figure-8 weave",
     description:
-      "Four tiny crystal spheres spiral in opposing streams across fine △24 starlight tiles in an endless figure-eight above a deep pinned B-minor string drone.",
+      "Tuned to luminous 444 Hz (aligning C5 to 528 Hz) with a +5.5 dB starlight air shelf: four micro-spheres spiral across △24 facets over a pinned B-minor drone.",
     tier: "harmony",
     basePopularity: 85,
-    tags: ["1 Pinned", "Key: Bm", "Figure-8", "△24"],
+    tags: ["1 Pinned", "Key: Bm", "444 Hz", "Figure-8"],
     detail: 24,
     merge: 1,
     spinLocked: true,
@@ -571,6 +611,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.6, pitch: 1.12, roll: 0.12, lift: 0, vy: 0.58, vp: 0.48 },
     zoomRatio: 0.92,
     spatial: "wide",
+    a4Hz: 444,
+    eq: eqCurve(-1.0, 100, 1.5, 2400, 0.85, 5.5, 6800),
     probes: [
       {
         shape: "box",
@@ -622,12 +664,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "kinetic-marimba-run",
     number: 10,
     name: "Kinetic Marimba Run",
-    tagline: "5 colliding percussive shapes · Live tilt groove",
+    tagline: "5 colliding percussive shapes · Punchy EQ · Live tilt",
     description:
-      "Five unpinned mallet, kalimba, pulse, and bass blocks launch into high-energy opposing billiard runs—with Tilt On so you can whip the groove with your hands.",
+      "Five unpinned mallet, kalimba, pulse, and bass blocks launch into high-energy opposing billiard runs with punchy 1.5 kHz transient EQ—Tilt On lets you whip the groove.",
     tier: "harmony",
     basePopularity: 73,
-    tags: ["5 Free", "Tilt On", "Pendulum", "Collisions"],
+    tags: ["5 Free", "432 Hz", "Tilt On", "Pendulum"],
     detail: 18,
     merge: 1,
     spinLocked: true,
@@ -636,6 +678,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.28, pitch: 1.38, roll: -0.34, lift: 0, vy: 0.68, vp: 0.44 },
     zoomRatio: 1.0,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(3.0, 130, 3.5, 1500, 1.3, 2.0, 5200),
     probes: [
       {
         shape: "triangle",
@@ -690,12 +734,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "neon-synth-carousel",
     number: 11,
     name: "Neon Synth Carousel",
-    tagline: "Surging F#m7 pulse-spin waves · Locked bass & 7th pad",
+    tagline: "440 Hz synthwave F#m7 · Analog smile EQ · Pulse-spin",
     description:
-      "Breathing orbital speed surges sweep analog synth and pulse riders across minor thirds over pinned F#2 bass and E4 seventh pad anchors.",
+      "Tuned to 440 Hz concert synth with a wide analog smile EQ (+5.5 dB sub, -3 dB mid scoop, +4 dB neon sheen), sweeping synth and pulse riders over F#m7 anchors.",
     tier: "kinetic",
     basePopularity: 82,
-    tags: ["2 Pinned", "Key: F#m7", "Pulse-Spin", "Synthwave"],
+    tags: ["2 Pinned", "Key: F#m7", "440 Hz", "Pulse-Spin"],
     detail: 16,
     merge: 2,
     spinLocked: true,
@@ -704,6 +748,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.52, pitch: 1.18, roll: 0.18, lift: 0, vy: 0.72, vp: 0.46 },
     zoomRatio: 0.9,
     spatial: "wide",
+    a4Hz: 440,
+    eq: eqCurve(5.5, 88, -3.0, 640, 1.0, 4.0, 5800),
     probes: [
       {
         shape: "box",
@@ -754,12 +800,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "cathedral-of-triads",
     number: 12,
     name: "Cathedral of Triads",
-    tagline: "Colossal △6 C#m triads + standby brass soloist (#5)",
+    tagline: "415 Hz Baroque C#m triads + standby brass soloist (#5)",
     description:
-      "Broad △6 facets voice every touch as a full minor triad around pinned C#m organ and G#m choir pillars—tap slot #5 to unleash the standby brass soloist.",
+      "Historic 415 Hz pipe-organ tuning with resonant stone-nave EQ: broad △6 facets voice colossal minor triads—tap slot #5 to unleash the standby brass soloist.",
     tier: "kinetic",
     basePopularity: 76,
-    tags: ["2 Pinned", "Key: C#m", "Triads", "Standby #5"],
+    tags: ["2 Pinned", "Key: C#m", "415 Hz", "Standby #5"],
     detail: 6,
     merge: 3,
     spinLocked: true,
@@ -768,6 +814,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.62, pitch: 0.96, roll: -0.14, lift: 0.12, vy: 0.24, vp: 0.16 },
     zoomRatio: 0.8,
     spatial: "inside",
+    a4Hz: 415,
+    eq: eqCurve(5.0, 90, -1.5, 520, 0.8, 2.5, 6400),
     probes: [
       {
         shape: "box",
@@ -810,12 +858,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "zero-g-kaleidoscope",
     number: 13,
     name: "Zero-G Kaleidoscope",
-    tagline: "Twisted △28 prism dive · Opposite D#m poles · 3D Inside",
+    tagline: "444 Hz hyper-prismatic △28 dive · Opposite D#m poles",
     description:
-      "Six dazzling voices corkscrew through fine △28 crystal facets between opposite D#4 choir and A#5 air poles inside a rolled, close-up figure-eight dive.",
+      "Elevated 444 Hz tuning with +6 dB crystalline treble shimmer: six voices corkscrew through fine △28 facets between opposite D#4 choir and A#5 air poles.",
     tier: "kinetic",
     basePopularity: 74,
-    tags: ["2 Pinned", "Key: D#m", "△28", "3D Inside"],
+    tags: ["2 Pinned", "Key: D#m", "444 Hz", "3D Inside"],
     detail: 28,
     merge: 1,
     spinLocked: true,
@@ -824,6 +872,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.44, pitch: 1.18, roll: 0.58, lift: 0, vy: 0.62, vp: 0.54 },
     zoomRatio: 0.68,
     spatial: "inside",
+    a4Hz: 444,
+    eq: eqCurve(-2.0, 110, 2.0, 2800, 0.9, 6.0, 7800),
     probes: [
       {
         shape: "sphere",
@@ -883,12 +933,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "chamber-ensemble",
     number: 14,
     name: "Chamber Ensemble",
-    tagline: "6 acoustic voices · Sweeping G-minor 3/4 waltz",
+    tagline: "435 Hz classical wood-hall EQ · Sweeping G-minor waltz",
     description:
-      "Pinned G2 double-bass and Bb4 lyrical string frame counter-gliding reed, harp, brass, and flute voices dancing together in a warm 3/4 chamber waltz.",
+      "Classical 435 Hz French pitch with warm concert-hall midrange EQ: pinned G2 bass and Bb4 string frame reed, harp, brass, and flute dancing in 3/4 time.",
     tier: "kinetic",
     basePopularity: 71,
-    tags: ["2 Pinned", "Key: Gm", "Waltz 3/4", "6 Acoustic"],
+    tags: ["2 Pinned", "Key: Gm", "435 Hz", "Waltz 3/4"],
     detail: 12,
     merge: 2,
     spinLocked: true,
@@ -897,6 +947,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.64, pitch: 0.98, roll: -0.08, lift: 0, vy: 0.36, vp: 0.28 },
     zoomRatio: 0.96,
     spatial: "wide",
+    a4Hz: 435,
+    eq: eqCurve(2.0, 115, 1.5, 920, 0.75, 1.5, 6000),
     probes: [
       {
         shape: "box",
@@ -956,9 +1008,9 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "polyrhythm-clockwork",
     number: 15,
     name: "Polyrhythm Clockwork",
-    tagline: "6 graduated scales (0.50→1.62) · Live tilt clockwork",
+    tagline: "6 graduated scales (0.50→1.62) · Tight EQ · Live tilt",
     description:
-      "Six shapes stepped from tiny 0.50 pearl to giant 1.62 A2 bass anchor orbit at staggered speeds and collide in shifting polyrhythms—with Tilt On to steer the gears.",
+      "Six stepped shapes from tiny 0.50 pearl to giant 1.62 A2 bass orbit at staggered speeds with crisp 1.8 kHz mechanical clarity—Tilt On lets you steer the gears.",
     tier: "kinetic",
     basePopularity: 77,
     tags: ["1 Pinned", "6 Scales", "Tilt On", "△20"],
@@ -970,6 +1022,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.38, pitch: 1.35, roll: 0.22, lift: 0, vy: -0.46, vp: 0.76 },
     zoomRatio: 0.95,
     spatial: "wide",
+    a4Hz: 432,
+    eq: eqCurve(4.0, 95, 2.5, 1800, 1.4, 3.0, 6200),
     probes: [
       {
         shape: "box",
@@ -1032,12 +1086,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "aurora-vortex",
     number: 16,
     name: "Aurora Vortex",
-    tagline: "3 pinned Dm9 pillars + 4 comets · 360° Vortex 3D",
+    tagline: "432 Hz Dm9 pillars + 4 comets · Panoramic Vortex 3D",
     description:
-      "Four glittering synth, glass, harp, and bell comets spiral in opposing streams around three pinned Dm9 aurora pillars inside a continuous 3-axis 3D vortex.",
+      "Four glittering comets spiral around three pinned 432 Hz Dm9 aurora pillars inside a 3-axis 3D vortex, shaped with a lush sub-warmth and 7.4 kHz aurora bloom EQ.",
     tier: "masterpieces",
     basePopularity: 93,
-    tags: ["3 Pinned", "Key: Dm9", "Vortex 3D", "3D Inside"],
+    tags: ["3 Pinned", "Key: Dm9", "432 Hz", "Vortex 3D"],
     detail: 26,
     merge: 2,
     spinLocked: true,
@@ -1046,6 +1100,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.5, pitch: 1.16, roll: 0.15, lift: 0, vy: 0.52, vp: 0.44 },
     zoomRatio: 0.76,
     spatial: "inside",
+    a4Hz: 432,
+    eq: eqCurve(4.0, 100, -2.0, 720, 0.85, 4.5, 7400),
     probes: [
       {
         shape: "sphere",
@@ -1113,12 +1169,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "cybernetic-arpeggiator",
     number: 17,
     name: "Cybernetic Arpeggiator",
-    tagline: "Max △36 micro-grid · Hyper-fast C-minor arps + standby #7",
+    tagline: "Max △36 · 440 Hz razor club EQ · Hyper-fast arps + #7",
     description:
-      "Maximum △36 resolution turns high-velocity counter-orbits into razor-sharp synth, pulse, and kalimba arpeggios over C2–G3 anchors—wake slot #7 for the brass drop.",
+      "Maximum △36 resolution at 440 Hz with +6 dB sub-punch and crisp 2.1 kHz bite turns counter-orbits into razor arpeggios—wake slot #7 for the brass drop.",
     tier: "masterpieces",
     basePopularity: 80,
-    tags: ["2 Pinned", "△36 Max", "Pulse-Spin", "Standby #7"],
+    tags: ["2 Pinned", "△36 Max", "440 Hz", "Standby #7"],
     detail: 36,
     merge: 1,
     spinLocked: true,
@@ -1127,6 +1183,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.42, pitch: 1.32, roll: -0.5, lift: 0, vy: 0.88, vp: 0.62 },
     zoomRatio: 0.88,
     spatial: "wide",
+    a4Hz: 440,
+    eq: eqCurve(6.0, 80, 2.0, 2100, 1.3, 5.0, 6600),
     probes: [
       {
         shape: "box",
@@ -1187,12 +1245,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "deep-space-monolith",
     number: 18,
     name: "Deep Space Monolith",
-    tagline: "4 monumental Fm7 triad pillars + 4 drifting comet voices",
+    tagline: "428 Hz sub-Verdi Fm7 monolith · Deep 72 Hz cosmic shelf",
     description:
-      "Eight voices in wide cinematic lens: four massive pinned triad blocks build a vast Fm7 interstellar monolith while four luminous wanderers shimmer past.",
+      "Detuned down to massive 428 Hz with a +6.5 dB 72 Hz sub-shelf and hollowed midrange: four monumental triad blocks anchor four drifting cosmic wanderers.",
     tier: "masterpieces",
     basePopularity: 78,
-    tags: ["4 Pinned", "Key: Fm7", "Triads", "Wide Lens"],
+    tags: ["4 Pinned", "Key: Fm7", "428 Hz", "Triads"],
     detail: 10,
     merge: 3,
     spinLocked: true,
@@ -1201,6 +1259,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.72, pitch: 0.86, roll: 0.4, lift: -0.08, vy: 0.18, vp: -0.22 },
     zoomRatio: 1.16,
     spatial: "inside",
+    a4Hz: 428,
+    eq: eqCurve(6.5, 72, -3.5, 580, 0.8, 2.0, 8500),
     probes: [
       {
         shape: "box",
@@ -1276,9 +1336,9 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "inside-the-glass-ring",
     number: 19,
     name: "Inside the Glass Ring",
-    tagline: "Ultra-close 3D Inside · 8 voices flying 360° around you",
+    tagline: "Ultra-close 432 Hz 3D Inside · Near-field sheen · 8 voices",
     description:
-      "Zoomed straight into the glass heart in 3D Inside surround so three pinned Am9 beacons and five helical orbiting instruments sweep 360° around your head.",
+      "Zoomed straight into the glass heart at 432 Hz with intimate near-field EQ so three pinned Am9 beacons and five orbiting instruments sweep 360° around your head.",
     tier: "masterpieces",
     basePopularity: 86,
     tags: ["3 Pinned", "Key: Am9", "Close-Up", "3D Inside"],
@@ -1290,6 +1350,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.36, pitch: 1.1, roll: 0.12, lift: 0, vy: 0.48, vp: 0.4 },
     zoomRatio: 0.54,
     spatial: "inside",
+    a4Hz: 432,
+    eq: eqCurve(2.5, 125, -1.5, 1000, 1.0, 4.0, 7000),
     probes: [
       {
         shape: "triangle",
@@ -1366,12 +1428,12 @@ export const PRESETS: readonly TorusPreset[] = [
     id: "grand-torus-symphony",
     number: 20,
     name: "Grand Torus Symphony",
-    tagline: "All 9 slots · Pillars, orchestra, standby #9 & Vortex 3D",
+    tagline: "All 9 slots · 432 Hz mastering EQ · Standby #9 & Vortex 3D",
     description:
-      "Every feature unlocked: all nine slots filled with three pinned Dm9 pillars, five counter-orbiting orchestral voices, a standby synth soloist (#9), △30 glass, and 360° vortex precession.",
+      "Every feature unlocked: all nine slots tuned to 432 Hz with a balanced mastering EQ curve, three pinned Dm9 pillars, five counter-orbiting voices, standby synth #9, △30 glass, and 360° vortex.",
     tier: "masterpieces",
     basePopularity: 89,
-    tags: ["All 9 Slots", "3 Pinned", "Vortex 3D", "Standby #9"],
+    tags: ["All 9 Slots", "432 Hz", "Vortex 3D", "Standby #9"],
     detail: 30,
     merge: 2,
     spinLocked: true,
@@ -1380,6 +1442,8 @@ export const PRESETS: readonly TorusPreset[] = [
     pose: { yaw: 0.58, pitch: 1.12, roll: 0.28, lift: 0, vy: 0.46, vp: 0.38 },
     zoomRatio: 0.84,
     spatial: "inside",
+    a4Hz: 432,
+    eq: eqCurve(3.5, 95, 1.0, 1400, 0.75, 3.5, 6800),
     probes: [
       {
         shape: "box",
@@ -1489,6 +1553,8 @@ export type LiveSetupSnapshot = {
   };
   zoomRatio: number;
   spatial: SpatialMode;
+  a4Hz?: number;
+  eq?: Partial<EqSettings>;
   probes: Array<{
     shape: ShapeId;
     instrument: InstrumentId;
@@ -1536,6 +1602,8 @@ export function buildCustomPreset(input: {
   const detail = clampDetail(input.snapshot.detail);
   const merge = clampMerge(input.snapshot.merge);
   const gyro = input.snapshot.gyro === true;
+  const a4Hz = clampA4Hz(input.snapshot.a4Hz ?? DEFAULT_A4_HZ);
+  const eq = clampEq(input.snapshot.eq);
   const probes: PresetProbe[] = input.snapshot.probes.slice(0, MAX_SHAPES).map((p) => ({
     shape: isShape(p.shape) ? p.shape : "sphere",
     instrument: isInstrument(p.instrument) ? p.instrument : "glass",
@@ -1553,12 +1621,15 @@ export function buildCustomPreset(input: {
     .map((v) => v[0]!.toUpperCase() + v.slice(1))
     .join(", ");
   const extraVoices = distinctVoices.length > 3 ? ` +${distinctVoices.length - 3}` : "";
-  const tagline = `${probes.length} ${probes.length === 1 ? "voice" : "voices"} (${voiceSummary}${extraVoices}) · △${detail}`;
+  const hzStr = Number.isInteger(a4Hz) ? `${a4Hz} Hz` : `${a4Hz.toFixed(1)} Hz`;
+  const tagline = `${probes.length} ${probes.length === 1 ? "voice" : "voices"} (${voiceSummary}${extraVoices}) · ${hzStr} · △${detail}`;
   const cleanDesc =
     input.description?.trim().slice(0, 120) ||
-    `Saved personal setup with ${probes.length} ${probes.length === 1 ? "shape" : "shapes"}${pinnedCount > 0 ? ` (${pinnedCount} pinned)` : ""} on △${detail} glass.`;
+    `Saved personal setup with ${probes.length} ${probes.length === 1 ? "shape" : "shapes"}${pinnedCount > 0 ? ` (${pinnedCount} pinned)` : ""} tuned to A=${hzStr} on △${detail} glass.`;
   const tags: string[] = [`${probes.length} ${probes.length === 1 ? "Voice" : "Voices"}`];
   if (pinnedCount > 0) tags.push(`${pinnedCount} Pinned`);
+  tags.push(hzStr);
+  if (!eqIsFlat(eq)) tags.push("Custom EQ");
   tags.push(`△${detail}`);
   if (merge === 2) tags.push("3rds");
   else if (merge === 3) tags.push("Triads");
@@ -1599,6 +1670,8 @@ export function buildCustomPreset(input: {
     },
     zoomRatio: clampZoomRatio(input.snapshot.zoomRatio),
     spatial: isSpatialMode(input.snapshot.spatial) ? input.snapshot.spatial : "wide",
+    a4Hz,
+    eq,
     probes,
     custom: true,
     createdAt,
@@ -1629,6 +1702,7 @@ function sanitizeCustomPreset(raw: unknown): CustomPreset | null {
   }
   if (probes.length === 0) return null;
   const poseRaw = (r.pose && typeof r.pose === "object" ? r.pose : {}) as Record<string, unknown>;
+  const eqRaw = r.eq && typeof r.eq === "object" ? (r.eq as Partial<EqSettings>) : DEFAULT_EQ;
   return buildCustomPreset({
     id: r.id,
     name: r.name,
@@ -1650,6 +1724,8 @@ function sanitizeCustomPreset(raw: unknown): CustomPreset | null {
       },
       zoomRatio: num(r.zoomRatio, 1),
       spatial: isSpatialMode(r.spatial) ? r.spatial : "wide",
+      a4Hz: clampA4Hz(num(r.a4Hz, DEFAULT_A4_HZ)),
+      eq: clampEq(eqRaw),
       probes,
     },
   });

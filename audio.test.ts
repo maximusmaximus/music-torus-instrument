@@ -3,6 +3,11 @@ import { describe, it } from "node:test";
 import {
   audioStagingFor,
   binauralMixForVoice,
+  clampEq,
+  DEFAULT_EQ,
+  eqEquals,
+  eqIsFlat,
+  eqResponseDbAt,
   isCompactSpeakerDevice,
   isSpatialMode,
   listenerForZoom,
@@ -126,5 +131,40 @@ describe("audio staging & spatial mapping", () => {
     assert.ok(behindIn.shadowL < aheadIn.shadowL, "rear source in 3D Inside should darken pinna filter");
     const rightIn = binauralMixForVoice({ x: 2.35, y: 0, z: 0 }, listenerIn, "inside", 10000);
     assert.ok(rightIn.delayL - rightIn.delayR > rightWide.delayL - rightWide.delayR, "3D Inside should widen ITD");
+  });
+
+  it("evaluates exact 3-band parametric EQ frequency responses and clamps/bypasses cleanly", () => {
+    assert.equal(eqIsFlat(DEFAULT_EQ), true);
+    const clamped = clampEq({ lowGain: 25, lowFreq: 10, midGain: -20, midFreq: 9999, midQ: 99, highGain: 15, highFreq: 500 });
+    assert.equal(clamped.lowGain, 12);
+    assert.equal(clamped.lowFreq, 40);
+    assert.equal(clamped.midGain, -12);
+    assert.equal(clamped.midFreq, 4000);
+    assert.equal(clamped.midQ, 4);
+    assert.equal(clamped.highGain, 12);
+    assert.equal(clamped.highFreq, 2000);
+
+    const sculpted = clampEq({
+      enabled: true,
+      lowGain: 6,
+      lowFreq: 100,
+      midGain: -4,
+      midFreq: 1000,
+      midQ: 1.2,
+      highGain: 5,
+      highFreq: 6000,
+    });
+    assert.equal(eqIsFlat(sculpted), false);
+    assert.equal(eqEquals(sculpted, { ...sculpted }), true);
+
+    const sub = eqResponseDbAt(30, sculpted);
+    const mid = eqResponseDbAt(1000, sculpted);
+    const air = eqResponseDbAt(15000, sculpted);
+    assert.ok(sub.lowDb > 5.0 && sub.lowDb <= 6.2, `expected ~+6 dB low shelf at 30 Hz, got ${sub.lowDb}`);
+    assert.ok(Math.abs(mid.midDb - -4) < 0.08, `expected -4 dB peaking at 1000 Hz, got ${mid.midDb}`);
+    assert.ok(air.highDb > 4.2 && air.highDb <= 5.2, `expected ~+5 dB high shelf at 15 kHz, got ${air.highDb}`);
+
+    const bypassed = eqResponseDbAt(1000, { ...sculpted, enabled: false });
+    assert.equal(bypassed.totalDb, 0);
   });
 });
