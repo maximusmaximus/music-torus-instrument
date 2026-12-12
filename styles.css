@@ -87,7 +87,7 @@
   }
 
   .note-readout {
-    top: calc(max(0.5rem, env(safe-area-inset-top)) + 6.9rem);
+    top: calc(max(0.5rem, env(safe-area-inset-top)) + 9.45rem);
     font-variant-numeric: tabular-nums;
     color: #f4fdff;
     text-shadow:
@@ -424,7 +424,7 @@
     align-items: stretch;
     justify-content: center;
     padding:
-      calc(max(0.5rem, env(safe-area-inset-top)) + 6.95rem)
+      calc(max(0.5rem, env(safe-area-inset-top)) + 9.65rem)
       max(0.5rem, env(safe-area-inset-right))
       max(0.6rem, env(safe-area-inset-bottom))
       max(0.5rem, env(safe-area-inset-left));
@@ -1427,6 +1427,10 @@
 
   .note-readout {
     top: calc(max(0.5rem, env(safe-area-inset-top)) + 6.1rem);
+  }
+
+  .hand-pad {
+    padding-top: calc(max(0.5rem, env(safe-area-inset-top)) + 6.95rem);
   }
 }
 
@@ -2882,4 +2886,92 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
+}
+
+.adv-paired-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  border-radius: 0.85rem;
+  border: 1px solid rgb(214 255 58 / 0.5);
+  background: rgb(214 255 58 / 0.12);
+  padding: 0.5rem 0.78rem;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #e9ff9b;
+}
+
+/* ── Main-Stage Compact Prev / Next Preset Switcher ── */
+.preset-stepper {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: stretch;
+  min-height: 2.3rem;
+  border-radius: 999px;
+  border: 1.5px solid rgb(255 225 74 / 0.62);
+  background: rgb(5 6 10 / 0.86);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  box-shadow: 0 0 14px rgb(255 225 74 / 0.22);
+}
+
+.preset-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  color: #ffe14a;
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.preset-step-btn:hover,
+.preset-step-btn:active {
+  background: rgb(255 225 74 / 0.2);
+  color: #f4fdff;
+}
+
+.preset-step-btn .ui-ico {
+  width: 0.92rem;
+  height: 0.92rem;
+}
+
+.preset-step-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 12.4rem;
+  padding: 0 0.5rem;
+  border-inline: 1px solid rgb(255 225 74 / 0.22);
+  background: transparent;
+  color: #f4fdff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition: background-color 120ms ease;
+}
+
+@media (min-width: 640px) {
+  .preset-step-name {
+    max-width: 13.5rem;
+    padding: 0 0.65rem;
+    font-size: 0.72rem;
+  }
+}
+
+.preset-step-name:hover {
+  background: rgb(255 225 74 / 0.12);
+}
+
+.preset-step-num {
+  flex: none;
+  color: #ffe14a;
+  font-weight: 800;
+}
+
+.preset-step-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

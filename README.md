@@ -1,6 +1,6 @@
 # Music Torus Instrument
 
-A playable 3D neon glass musical torus powered by spatial Web Audio and [Rapier](https://github.com/dimforge/rapier) physics. Drop glowing shapes inside the hollow ring, attach any of **15 distinct voices** to each shape independently, explore **20 progressive built-in presets** (or save your own personal setups), tilt your phone sideways into **full-bleed landscape play mode**, listen in **binaural 3D HRTF** (`3D Wide` / `3D Inside`), or pair a phone over **Wi-Fi or cellular** as a wireless tilt-and-touch controller for another screen.
+A playable 3D neon glass musical torus powered by click-free binaural Web Audio (**A = 432 Hz** default concert pitch + sweepable 3-band parametric EQ) and [Rapier](https://github.com/dimforge/rapier) physics. Drop glowing shapes inside the hollow ring, attach any of **15 distinct voices** to each shape independently, audition **20 multi-key presets** right from the stage or **`i`** menu (or save your own personal setups), **share any preset slug or full custom setup via URL**, tilt your phone sideways into **full-bleed landscape play mode**, listen in **binaural 3D spatial audio** (`3D Wide` / `3D Inside`), or pair a phone over **Wi-Fi or cellular** to steer and sculpt the desktop sound live.
 
 [![Play Live on GitHub Pages](https://img.shields.io/badge/Play%20Live-GitHub%20Pages-3dfff2?style=for-the-badge&logo=githubpages&logoColor=05060a)](https://maximusmaximus.github.io/music-torus-instrument/)
 [![GitHub Repo](https://img.shields.io/badge/GitHub-music--torus--instrument-c084fc?style=for-the-badge&logo=github&logoColor=white)](https://github.com/maximusmaximus/music-torus-instrument)
@@ -8,6 +8,7 @@ A playable 3D neon glass musical torus powered by spatial Web Audio and [Rapier]
 [![Latest Release](https://img.shields.io/github/v/release/maximusmaximus/music-torus-instrument?color=d6ff3a)](https://github.com/maximusmaximus/music-torus-instrument/releases)
 
 - **Live App (GitHub Pages):** https://maximusmaximus.github.io/music-torus-instrument/
+- **Try Direct Preset Links:** [Aurora Vortex (432 Hz)](https://maximusmaximus.github.io/music-torus-instrument/?preset=aurora-vortex) · [Glass Rain Wheel (432 Hz)](https://maximusmaximus.github.io/music-torus-instrument/?preset=glass-rain-wheel) · [Starlight Harp (444 Hz / C5=528)](https://maximusmaximus.github.io/music-torus-instrument/?preset=starlight-harp-cascade) · [Deep Space Monolith (428 Hz)](https://maximusmaximus.github.io/music-torus-instrument/?preset=deep-space-monolith)
 - **Repository:** https://github.com/maximusmaximus/music-torus-instrument
 - **Issues & Feedback:** https://github.com/maximusmaximus/music-torus-instrument/issues
 
@@ -15,32 +16,32 @@ A playable 3D neon glass musical torus powered by spatial Web Audio and [Rapier]
 
 ## Screenshots
 
-### Desktop & Presets Menu
+### Desktop Stage, Presets & Advanced Studio Tools (`432 Hz` Tuning + Live 3-Band EQ)
 
-| Desktop Stage (`3D Wide` Spatial Audio) | 20 Presets, Live Global Most Popular & My Presets |
-| :---: | :---: |
-| ![Music Torus Instrument on desktop](docs/screenshots/desktop.png) | ![Presets menu with Most Popular and My Presets on desktop](docs/screenshots/desktop-presets.png) |
+| Desktop Stage (`3D Inside` + Prev/Next Preset Stepper) | 20 Presets, Global Most Popular & My Presets | Advanced Tab (`432 Hz` Shift, Live EQ Curve & Share URL) |
+| :---: | :---: | :---: |
+| ![Music Torus Instrument on desktop](docs/screenshots/desktop.png) | ![Presets menu with Most Popular and My Presets on desktop](docs/screenshots/desktop-presets.png) | ![Advanced tab with 432 Hz concert pitch and interactive 3-band EQ](docs/screenshots/desktop-advanced.png) |
 
-### Mobile (Portrait, Presets, Full-Bleed Landscape & Paired Controller)
+### Mobile (Portrait, Presets, Advanced EQ & Paired Controller)
 
-| Vertical start (standalone) | Presets & Most Popular (`i`) | Selected shape, tilt & voices | Paired phone controller |
+| Vertical start + Preset Stepper | Presets & Most Popular (`i`) | Advanced `432 Hz` & Live EQ (`i`) | Paired Phone Controller |
 | :---: | :---: | :---: | :---: |
-| ![Mobile portrait starting vertical](docs/screenshots/mobile-portrait.png) | ![Mobile Info modal showing Most Popular presets](docs/screenshots/mobile-presets.png) | ![Mobile portrait tilted with distinct selected voices](docs/screenshots/mobile-tilted.png) | ![Paired phone touch controller pad with centered LINKED toast](docs/screenshots/mobile-paired.png) |
+| ![Mobile portrait starting vertical with preset stepper](docs/screenshots/mobile-portrait.png) | ![Mobile Info modal showing Most Popular presets](docs/screenshots/mobile-presets.png) | ![Mobile Advanced tab with 432 Hz concert pitch and draggable EQ curve](docs/screenshots/mobile-advanced.png) | ![Paired phone touch controller pad with preset stepper and LINKED toast](docs/screenshots/mobile-paired.png) |
 
 ### Mobile Landscape Play Mode (Auto-Hidden Controls)
 
-Tilting a phone sideways automatically hides all buttons and docks so you can perform full-bleed with your active setup; rotating back upright restores every menu immediately.
+Tilting a phone sideways automatically hides all buttons, menus, and steppers so you can perform full-bleed with your active setup; rotating back upright restores every menu immediately.
 
 ![Full-bleed mobile landscape play mode with controls hidden](docs/screenshots/mobile-landscape.png)
 
 <details>
-<summary>More views (macro pinch zoom &amp; scrolled 15-voice strip)</summary>
+<summary>More views (tilted voices, macro pinch zoom &amp; scrolled 15-voice strip)</summary>
 
 <br />
 
-| Macro pinch zoom | Scrolled 15-voice strip (bidirectional fade cues) |
-| :---: | :---: |
-| ![Mobile portrait zoomed closely into the torus](docs/screenshots/mobile-zoomed.png) | ![Scrolled mobile voice row with left and right fade gradients](docs/screenshots/mobile-controls.png) |
+| Selected shape, tilt &amp; voices | Macro pinch zoom | Scrolled 15-voice strip (bidirectional fade cues) |
+| :---: | :---: | :---: |
+| ![Mobile portrait tilted with distinct selected voices](docs/screenshots/mobile-tilted.png) | ![Mobile portrait zoomed closely into the torus](docs/screenshots/mobile-zoomed.png) | ![Scrolled mobile voice row with left and right fade gradients](docs/screenshots/mobile-controls.png) |
 
 </details>
 
@@ -51,13 +52,20 @@ Tilting a phone sideways automatically hides all buttons and docks so you can pe
 ### Option 1 — Play directly on your phone (standalone)
 
 1. Open **https://maximusmaximus.github.io/music-torus-instrument/** on your phone (no pairing or account needed).
-2. Tap **`i`** (top-left) to browse **20 progressive presets** — starting with the globally synced **Most Popular** top 3 (plus **More popular** `#4–#8`) and **My Presets** where you can save your own custom setups. Picking any preset smoothly crossfades sound into the new scene and closes the menu.
-3. Or build from scratch: tap any of the **15 voices** along the scrollable voice bar to audition a quick D4 preview chime and pre-pick a starting sound, then tap **+ Sphere**, **+ Prism**, or **+ Cube** to drop up to **9** shapes inside the glass. Audio unlocks automatically on your first tap.
-4. Tap a **numbered shape pill** in the **Select** row — or tap a shape directly inside the 3D glass — to highlight it (bright white halo in both the bar and 3D view) without changing its current voice, then tap any voice to assign it immediately. Tap the already-selected pill again to mute or wake that shape.
-5. Use **Size** (`−` / `+`) and **Vol** (`−` / `+`) side by side, and drag the full-width **triangle density slider** (`△4`–`△36`) beside the `1 / 2 / 3` chord buttons.
-6. **Tilt sideways to landscape** anytime to hide all menus and perform full-screen with your active shapes, pinned chords, and spin pattern; rotate back upright to bring the menus back.
-7. Tap **TILT OFF** beneath the top bar to enable gyroscope gravity (**TILT ON**), **RECENTER** beside it to re-fit and recalibrate, **drag anywhere** to spin/flick (lock icon freezes speed), and **pinch / `+` `−` / double-tap** to zoom.
-8. Wearing earbuds or headphones on mobile? Open **`i` → Settings** to switch **Spatial Audio** from loud phone-speaker **Off** mode into full-range binaural **3D Wide** or **3D Inside** (`28 Hz` bass, `HRTF` orbit, zoom depth, and glass-hall reverb).
+2. Step straight through all **20 multi-key presets** using the **`‹` / `›`** preset switcher pill beneath the top bar — or tap its label (or **`i`** top-left) to open the **Presets** tab with globally synced **Most Popular** top 3 (+ **More popular** `#4–#8`) and **My Presets** custom saves. Every preset smoothly crossfades in with its own concert tuning (`415`–`444 Hz`), sculpted 3-band EQ, Circle-of-Fifths pins, and tangential launch physics.
+3. Open **`i` → Advanced** to fine-tune **Concert Pitch (`A4 = 432 Hz` default)** anywhere from `392–480 Hz` (with `±1 / ±0.5 Hz` nudges, `415 / 432 / 440 / 444 / 448 Hz` presets, and **Reset 432 Hz**), sculpt **Low / Mid (Q) / High** gain and frequency right on the **interactive draggable EQ curve** with live FFT harmonic spectrum, and copy your exact **Share This Setup** URL.
+4. Or build from scratch: tap any of the **15 voices** along the scrollable voice bar to audition a quick preview chime and pre-pick a starting sound, then tap **+ Sphere**, **+ Prism**, or **+ Cube** to drop up to **9** shapes inside the glass. Audio unlocks automatically on your first tap.
+5. Tap a **numbered shape pill** in the **Select** row — or tap a shape directly inside the 3D glass — to highlight it without changing its current voice, then tap any voice to assign it immediately. Tap the already-selected pill again to mute or wake that shape.
+6. Use **Size** (`−` / `+`) and **Vol** (`−` / `+`) side by side, and drag the full-width **triangle density slider** (`△4`–`△36`) beside the `1 / 2 / 3` chord buttons.
+7. **Tilt sideways to landscape** anytime to hide all menus and perform full-screen with your active shapes, pinned chords, and spin pattern; rotate back upright to bring the menus back.
+8. Choreographed demos keep gyroscope tilt off by default (with 3 dedicated **Tilt On** showcases); tap **TILT OFF / ON** anytime to toggle live gyroscope gravity, **RECENTER** to re-fit and recalibrate, **drag anywhere** to spin/flick (lock icon freezes speed), and **pinch / `+` `−` / double-tap** to zoom.
+9. Wearing earbuds or headphones on mobile? Open **`i` → Settings** to switch **Spatial Audio** from loud phone-speaker **Off** mode into full-range binaural **3D Wide** or **3D Inside** (`28 Hz` bass, per-ear ITD/ILD/head-shadow spatialization, zoom depth, and glass-hall reverb).
+
+### Shareable Preset Slugs & Full-Setup URLs
+
+- Selecting any built-in preset updates the address bar automatically to a clean link such as `?preset=aurora-vortex`.
+- Modifying **any** setting — shapes, voices, sizes, volumes, pins, grid density, chords, spin, zoom, spatial mode, `A4 Hz` tuning, or 3-band EQ — automatically generates a compact URL-safe `?s=...` snapshot right in the address bar and inside **`i` → Share / Advanced**.
+- Copy and paste that link to anyone to recreate your exact ring, voices, pins, concert pitch, and EQ immediately on load.
 
 ### Option 2 — Pair a phone to control a computer (Wi-Fi or cellular)
 
@@ -65,9 +73,10 @@ Tilting a phone sideways automatically hides all buttons and docks so you can pe
 2. Scan the QR code with your phone — or open the same URL on your phone (on Wi-Fi or cellular), tap the **link** icon next to **`i`**, enter the 4 characters, and tap **Steer that screen**.
    - Touch devices can also host a room via **Show a code on this screen** inside the link dialog.
 3. Once connected, a glowing **LINKED** badge appears top-center between the link and lock buttons, and your phone becomes a silent **tilt-and-touch controller** while the host screen renders the ring and plays all spatial audio (if the host browser kept autoplay muted, tap the **Tap to enable sound** pill at the top of the host screen).
+   - **Live Remote Tuning & EQ:** Adjusting **Concert Pitch (`A4 Hz`)**, dragging the **3-band EQ**, or stepping through presets (`‹` / `›`) on the paired phone updates the host desktop speakers in real time with zero clicks.
    - Pairing on GitHub Pages runs through a per-room Cloudflare Durable Object using **WebSocket Hibernation** (`/api/ws`) with zero SQLite row writes, transparent **HTTP polling fallback** (`/api/rtc`) bridged bidirectionally with WebSocket peers, support for browsers/WebViews without `RTCPeerConnection`, and opportunistic upgrade to a **ping/pong-verified direct WebRTC DataChannel** that drops cleanly back to cloud relay during Wi-Fi ↔ cellular switches.
    - Locking your phone or briefly switching apps automatically reconnects you to the same room code when you return.
-   - Tap **RECENTER** to re-zero tilt, or **PLAY SOLO** right beside **TILT ON / OFF** to disconnect and return to standalone 3D mode.
+   - Tap **RECENTER** to re-zero tilt, or **PLAY SOLO** right beside the preset stepper to disconnect and return to standalone 3D mode.
    - Desktop also includes a headphone icon beside the code pill to open a **listen-only** tab.
 
 ---
@@ -78,15 +87,16 @@ Tilting a phone sideways automatically hides all buttons and docks so you can pe
 
 | Location | Control | Action |
 | --- | --- | --- |
-| Top-left | **`i`** | **Presets** (20 progressive presets, live **Most Popular** top 3 + **More popular**, **My Presets** custom saves) & **Settings** (Spatial Audio, Guide, GitHub links) |
+| Top-left | **`i`** | **Presets** (20 multi-key presets, live **Most Popular** + **My Presets**), **Advanced** (`432 Hz` tuning shift, interactive 3-band EQ & live spectrum, **Share This Setup** URL), **Settings** (Spatial Audio, Guide), plus one-tap **Share** & **GitHub** buttons |
 | Top-left | **Link** / **4-letter code** | Join a room or show the host QR code & **Copy link** button |
 | Top-center | **LINKED** toast | Live connection indicator (plus room code and `Direct` / `Relay` mode on controllers) |
 | Top-right | **Lock** (`🔓` / `🔒`) | Freeze or release the current torus spin velocity or preset rotation pattern |
 | Top-right | **Sound** (`🔊` / `🔇`) | Mute or unmute audio (also mutes the paired host screen when controlling remotely) |
 | Top-right (desktop) | **Fullscreen** | Enter or exit fullscreen |
 | Second row | **RECENTER** | Fit the ring to the viewport and recalibrate neutral tilt angle |
-| Second row | **TILT OFF** / **TILT ON** | Toggle gyroscope tilt gravity (with **PLAY SOLO** alongside while controlling remotely) |
-| Second row (desktop / wide) | **3D Wide** / **3D Inside** / **3D Off** | Cycle spatial HRTF audio mode (available for mobile earbuds under **`i` → Settings**) |
+| Second row | **TILT OFF** / **TILT ON** | Toggle gyroscope tilt gravity |
+| Second row (desktop / wide) | **3D Wide** / **3D Inside** / **3D Off** | Cycle click-free binaural spatial audio mode (available for mobile earbuds under **`i` → Settings**) |
+| Second row | **`‹` Preset `›`** | Step directly through all 20 presets (updating the URL slug automatically), or tap the label to open the Presets catalog |
 
 ### Mobile & Touch
 
@@ -117,6 +127,7 @@ Tilting a phone sideways automatically hides all buttons and docks so you can pe
 | Double-click background / **`0`** | Toggle zoom / recenter & fit view |
 | **`←`** / **`→`** | Slow down or speed up spin by 1% |
 | **`↑`** / **`↓`** | Nudge free shapes upward / downward |
+| **`[`** / **`]`** | Switch to previous / next preset |
 | Scroll over a shape chip or voice | Adjust that shape's volume |
 | **`Delete`** / **`Backspace`** | Remove the selected shape |
 | **`Escape`** | Close open dialogs or popovers |
@@ -180,13 +191,15 @@ Vite starts on port `5173` bound to all interfaces (`host: true`) with an in-mem
 
 | File / Folder | Purpose |
 | --- | --- |
-| `app.tsx`, `styles.css` | React UI, touch/gyro orchestration, mobile landscape auto-hide, tabbed Presets & Settings modal, and pairing flow |
-| `presets.ts` | 20 progressively layered presets (all 15 voices, pinned Circle-of-Fifths chords, rotation patterns), live popularity ranking, and personal `My Presets` storage |
+| `app.tsx`, `styles.css` | React UI, touch/gyro orchestration, mobile landscape auto-hide, Prev/Next preset stepper, tabbed Presets / Advanced / Settings modal, and pairing flow |
+| `eq-graph.tsx` | Interactive draggable 3-band EQ Bode plot (`20 Hz–20 kHz`) with real-time FFT harmonic spectrum backdrop |
+| `share.ts` | Live URL preset slug (`?preset=...`) and compact URL-safe full-setup (`?s=...`) serializer/restorer |
+| `presets.ts` | 20 multi-key presets (all 12 Circle-of-Fifths roots, all 15 voices, custom concert pitches & EQ curves, tangential launch physics), live popularity ranking, and personal `My Presets` storage |
 | `view.ts` | Three.js glass torus renderer, camera-facing selection ring, full-bleed landscape camera framing, exponential zoom, and picking |
-| `motion.ts`, `cavity.ts` | Torus geometry, choreographed rotation patterns, W3C screen-space gravity, top-rim spawning, and Rapier physics |
+| `motion.ts`, `cavity.ts` | Torus geometry, choreographed rotation patterns, W3C screen-space gravity, top-rim spawning, tangential velocity kicks, and Rapier physics |
 | `gestures.ts`, `stage.ts` | Multi-touch `HandRig`, viewport framing math, and mobile landscape detection |
-| `audio.ts`, `theory.ts`, `types.ts` | 15-voice binaural HRTF spatial Web Audio engine (with glass-hall reverb, preset crossfade envelope, phone-speaker vs. earbud EQ) and star-to-torus pitch lattice |
-| `pairing.ts`, `protocol.ts` | HTTP/WebSocket/popular-stats URL resolver, transport/peer/seat logic, and `v: 1` wire snapshot codec |
+| `audio.ts`, `theory.ts`, `types.ts` | Click-free binaural 3D spatial Web Audio engine (`A = 432 Hz` default shift, 3-band sweepable parametric EQ, glass-hall reverb, polyphony headroom, phone-speaker vs. earbud EQ) and star-to-torus pitch lattice |
+| `pairing.ts`, `protocol.ts` | HTTP/WebSocket/popular-stats URL resolver, transport/peer/seat logic, and `v: 1` wire snapshot codec (including live A4 tuning & 3-band EQ sync) |
 | `index.html`, `main.tsx`, `vite.config.ts` | Standalone Vite app entrypoint with local `/api/rtc` and `/api/presets/popular` middleware |
 | `multiplayer.ts`, `rtc-dev.ts` | Browser `P2PRoom` client (WebSocket relay, HTTP fallback, ping-verified WebRTC DataChannel) and local dev signaling/stats |
 | `worker/` | Cloudflare Worker + Durable Object WebSocket Hibernation relay (`/api/ws`), `/api/rtc` bridge, and SQLite-backed global `/api/presets/popular` counter |

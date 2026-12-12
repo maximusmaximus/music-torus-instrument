@@ -129,4 +129,36 @@ describe("wire state", () => {
       assert.equal(back?.probes[0]?.instrument, instrument);
     }
   });
+
+  it("round-trips and clamps concert pitch A4 and 3-band EQ over pairing", () => {
+    const withAudio: WireState = {
+      ...sample,
+      a4Hz: 444,
+      eq: {
+        enabled: true,
+        lowGain: 5.5,
+        lowFreq: 85,
+        midGain: -2.5,
+        midFreq: 760,
+        midQ: 1.25,
+        highGain: 4.0,
+        highFreq: 7200,
+      },
+    };
+    const back = decodeState(encodeState(withAudio));
+    assert.deepEqual(back, withAudio);
+
+    const outOfBounds = decodeState({
+      ...sample,
+      a4Hz: 999,
+      eq: { enabled: false, lowGain: 40, lowFreq: 5, midGain: -40, midFreq: 9999, midQ: 12, highGain: 25, highFreq: 500 },
+    });
+    assert.equal(outOfBounds?.a4Hz, 480);
+    assert.equal(outOfBounds?.eq?.enabled, false);
+    assert.equal(outOfBounds?.eq?.lowGain, 12);
+    assert.equal(outOfBounds?.eq?.lowFreq, 40);
+    assert.equal(outOfBounds?.eq?.midGain, -12);
+    assert.equal(outOfBounds?.eq?.midQ, 4);
+    assert.equal(outOfBounds?.eq?.highFreq, 2000);
+  });
 });
