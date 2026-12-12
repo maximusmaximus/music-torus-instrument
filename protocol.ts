@@ -1,4 +1,5 @@
-import { clampDetail, clampMerge, type MergeCount } from "./theory.ts";
+import { clampEq, type EqSettings } from "./audio.ts";
+import { clampA4Hz, clampDetail, clampMerge, type MergeCount } from "./theory.ts";
 import { LIFT_CAP } from "./gestures.ts";
 import { SHELF_Y, SPIN_CAP, wrapPi } from "./motion.ts";
 import {
@@ -48,6 +49,10 @@ export type WireState = {
   roll: number;
   /** The paired phone asked the sounding device to go quiet. */
   muted: boolean;
+  /** Optional concert pitch A4 reference (Hz) streamed from controller to host speakers. */
+  a4Hz?: number;
+  /** Optional 3-band parametric EQ streamed from controller to host speakers. */
+  eq?: EqSettings;
   probes: WireProbe[];
 };
 
@@ -85,6 +90,8 @@ export function decodeState(raw: unknown): WireState | null {
     roll?: unknown;
     detail?: unknown;
     muted?: unknown;
+    a4Hz?: unknown;
+    eq?: unknown;
     probes?: unknown;
   };
   if (rec.v !== 1 || !Array.isArray(rec.probes)) return null;
@@ -111,7 +118,7 @@ export function decodeState(raw: unknown): WireState | null {
       z: coord(p.z),
     });
   }
-  return {
+  const out: WireState = {
     v: 1,
     inserted: Math.min(1, Math.max(0, num(rec.inserted, 1))),
     merge: clampMerge(num(rec.merge, 1)),
@@ -125,6 +132,13 @@ export function decodeState(raw: unknown): WireState | null {
     muted: rec.muted === true,
     probes,
   };
+  if (typeof rec.a4Hz === "number" && Number.isFinite(rec.a4Hz)) {
+    out.a4Hz = clampA4Hz(rec.a4Hz);
+  }
+  if (rec.eq && typeof rec.eq === "object") {
+    out.eq = clampEq(rec.eq as Partial<EqSettings>);
+  }
+  return out;
 }
 
 export function specsFromWire(probes: WireProbe[]): ProbeSpec[] {

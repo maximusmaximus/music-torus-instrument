@@ -188,6 +188,7 @@ type TorusHandle = {
   getSpatialMode?: () => SpatialMode;
   setHoldZoom?: (dir: -1 | 0 | 1) => void;
   applyPreset?: (presetOrId: string | TorusPreset) => void;
+  stepPreset?: (dir: -1 | 1) => void;
   applyShareSetup?: (setup: ShareableSetup) => void;
   snapshotSetup?: () => LiveSetupSnapshot | null;
   getPattern?: () => MotionPattern;
@@ -1385,6 +1386,11 @@ export function InstrumentApp() {
         recenter();
         return;
       }
+      if ((event.key === "[" || event.key === "]") && downKey) {
+        event.preventDefault();
+        stepPreset(event.key === "]" ? 1 : -1);
+        return;
+      }
       if (event.key === "ArrowUp") keys.y = downKey ? 1 : keys.y > 0 ? 0 : keys.y;
       if (event.key === "ArrowDown") keys.y = downKey ? -1 : keys.y < 0 ? 0 : keys.y;
       if (downKey && (event.key === "Delete" || event.key === "Backspace")) {
@@ -1479,6 +1485,8 @@ export function InstrumentApp() {
       lift,
       roll: orbit.roll,
       muted: muteRef.current,
+      a4Hz: a4HzRef.current,
+      eq: { ...eqRef.current },
       probes: bodies.map((body, i) => ({
         u: body.u,
         v: body.v,
@@ -1849,6 +1857,12 @@ export function InstrumentApp() {
         });
         if (remote.state.merge !== mergeRef.current) applyMerge(remote.state.merge);
         if (remote.state.detail !== detailRef.current) applyDetail(remote.state.detail);
+        if (remote.state.a4Hz !== undefined && Math.abs(remote.state.a4Hz - a4HzRef.current) >= 0.05) {
+          applyA4Hz(remote.state.a4Hz, false);
+        }
+        if (remote.state.eq && !eqEquals(remote.state.eq, eqRef.current)) {
+          applyEq(remote.state.eq, false);
+        }
         const nextSpecs = specsFromWire(remote.state.probes);
         if (JSON.stringify(nextSpecs) !== JSON.stringify(specsRef.current)) applySpecs(nextSpecs);
         const age = Math.min(0.2, Math.max(0, (now - remote.at) / 1000));
@@ -2177,7 +2191,12 @@ export function InstrumentApp() {
       a4HzRef.current = clean;
       audio.setA4Hz(clean);
       setA4Hz(clean);
-      if (mark) markModified();
+      if (mark) {
+        markModified();
+        if (room && roleRef.current === "hand" && drivingRef.current) {
+          pushHandPacket(room, performance.now());
+        }
+      }
     };
 
     const applyEq = (patch: Partial<EqSettings>, mark = true) => {
@@ -2185,7 +2204,12 @@ export function InstrumentApp() {
       eqRef.current = next;
       audio.setEq(next);
       setEq(next);
-      if (mark) markModified();
+      if (mark) {
+        markModified();
+        if (room && roleRef.current === "hand" && drivingRef.current) {
+          pushHandPacket(room, performance.now());
+        }
+      }
     };
 
     const addLike = (index: number) => {
@@ -2542,6 +2566,20 @@ export function InstrumentApp() {
       else audio.fadeForPreset(install, { outSec: 0.22, inSec: 0.85 });
     };
 
+    const stepPreset = (dir: -1 | 1) => {
+      const curIdx = activePresetIdRef.current
+        ? PRESETS.findIndex((p) => p.id === activePresetIdRef.current)
+        : -1;
+      const nextIdx =
+        curIdx < 0
+          ? dir > 0
+            ? 0
+            : PRESETS.length - 1
+          : (curIdx + dir + PRESETS.length) % PRESETS.length;
+      const target = PRESETS[nextIdx];
+      if (target) applyPreset(target);
+    };
+
     window.__torus = {
       ready: false,
       setDrive: (x, y) => {
@@ -2664,6 +2702,7 @@ export function InstrumentApp() {
         holdZoomDir = dir;
       },
       applyPreset: (presetOrId) => applyPreset(presetOrId),
+      stepPreset,
       applyShareSetup: (setup) => installShareSetup(setup, false),
       snapshotSetup,
       getPattern: () => activePattern,
@@ -3614,6 +3653,55 @@ export function InstrumentApp() {
         </button>
         {renderTiltButton()}
         {renderSpatialButton(isPad)}
+        {role !== "ear" ? (
+          <div className="preset-stepper" data-testid="preset-stepper" role="group" aria-label="Preset switcher">
+            <button
+              type="button"
+              data-testid="preset-prev"
+              aria-label="Previous preset"
+              title="Previous preset ([)"
+              onClick={() => window.__torus?.stepPreset?.(-1)}
+              className="preset-step-btn"
+            >
+              <ChevronIcon dir="left" />
+            </button>
+            <button
+              type="button"
+              data-testid="preset-current"
+              aria-label="Open presets menu"
+              title="Browse all 20 presets"
+              onClick={() => {
+                setInfoTab("presets");
+                setInfoOpen(true);
+              }}
+              className="preset-step-name"
+            >
+              {activeBuiltin ? (
+                <>
+                  <span className="preset-step-num">{String(activeBuiltin.number).padStart(2, "0")}</span>
+                  <span className="preset-step-label">{activeBuiltin.name}</span>
+                </>
+              ) : activeCustom ? (
+                <>
+                  <span className="preset-step-num">★</span>
+                  <span className="preset-step-label">{activeCustom.name}</span>
+                </>
+              ) : (
+                <span className="preset-step-label">Presets</span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="preset-next"
+              aria-label="Next preset"
+              title="Next preset (])"
+              onClick={() => window.__torus?.stepPreset?.(1)}
+              className="preset-step-btn"
+            >
+              <ChevronIcon dir="right" />
+            </button>
+          </div>
+        ) : null}
         {isPad ? (
           <button
             type="button"
@@ -4052,6 +4140,8 @@ export function InstrumentApp() {
   const isDefaultTuning = Math.abs(a4Hz - DEFAULT_A4_HZ) < 0.05;
   const isDefaultEq = eqEquals(eq, DEFAULT_EQ);
   const activeBuiltin = activePresetId && isBuiltinPresetId(activePresetId) ? findPreset(activePresetId) : null;
+  const activeCustom =
+    activePresetId && !activeBuiltin ? customPresets.find((p) => p.id === activePresetId) ?? null : null;
   const shareIsSlugOnly = Boolean(activeBuiltin && !presetModified);
   const liveShareDisplay = shareUrl || (typeof window !== "undefined" ? window.location.href : "");
 
@@ -4891,26 +4981,30 @@ export function InstrumentApp() {
                     </div>
                   </section>
 
-                  {!controlling ? (
-                    <div className="preset-audio-shortcut">
-                      <span className="text-xs text-bone-dim">
-                        Tuning <strong className="text-cyan">A={a4Short} Hz</strong> ·{" "}
-                        <strong className="text-bone">
-                          {eqIsFlat(eq) ? "Flat EQ" : "Custom EQ"}
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setInfoTab("advanced")}
-                        className="text-xs font-semibold tracking-[0.06em] text-cyan uppercase underline"
-                      >
-                        Tuning, EQ &amp; Share →
-                      </button>
-                    </div>
-                  ) : null}
+                  <div className="preset-audio-shortcut">
+                    <span className="text-xs text-bone-dim">
+                      Tuning <strong className="text-cyan">A={a4Short} Hz</strong> ·{" "}
+                      <strong className="text-bone">
+                        {eqIsFlat(eq) ? "Flat EQ" : "Custom EQ"}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setInfoTab("advanced")}
+                      className="text-xs font-semibold tracking-[0.06em] text-cyan uppercase underline"
+                    >
+                      Tuning, EQ &amp; Share →
+                    </button>
+                  </div>
                 </div>
               ) : infoTab === "advanced" ? (
                 <div data-testid="info-advanced-panel" className="space-y-4">
+                  {controlling ? (
+                    <div data-testid="adv-paired-banner" className="adv-paired-banner">
+                      <span className="linked-dot" aria-hidden="true" />
+                      <span>Sculpting paired host screen&rsquo;s tuning &amp; EQ live</span>
+                    </div>
+                  ) : null}
                   {/* ── Concert Pitch / Frequency Shift ── */}
                   <section data-testid="adv-tuning-section" className="adv-card is-tuning">
                     <div className="adv-head">
